@@ -104,7 +104,7 @@ struct SettingsView: View {
                 HStack(spacing: 6) {
                     Text("Clipo")
                         .font(.system(size: 14.5, weight: .semibold))
-                    Text("v1.1")
+                    Text("v1.2")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
@@ -240,6 +240,7 @@ struct SettingsView: View {
                 }
 
                 Toggle(t("settings.paste.plain_default"), isOn: $settings.plainTextByDefault)
+                Toggle(t("settings.paste.single_click"), isOn: $settings.singleClickToPaste)
             }
 
             Section(t("settings.section.system")) {

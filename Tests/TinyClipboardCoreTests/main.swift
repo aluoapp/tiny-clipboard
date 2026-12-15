@@ -526,5 +526,60 @@ runTest("FastSearchEngine 模糊匹配、高亮区间与 1000 条内存搜索提
     try check(ramMs < 3.0, String(format: "Expected FastSearchEngine < 3.0 ms, got %.3f ms", ramMs))
 }
 
+// 13. Incremental O(1) index mutations & @app surgical search
+runTest("FastSearchEngine 增量 upsert/pin/touch/remove 与 @app 来源筛选") {
+    let engine = FastSearchEngine()
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+    for i in 0..<500 {
+        engine.upsert(ClipboardItem(
+            contentHash: "h\(i)",
+            type: .text,
+            textContent: "Entry \(i)",
+            sourceApp: i % 2 == 0 ? "Google Chrome" : "WeChat",
+            lastUsedAt: base.addingTimeInterval(Double(i))
+        ))
+    }
+    try check(engine.count == 500, "Expected 500 indexed items")
+
+    // Measure single incremental upsert vs full rebuild on 500 items
+    let incStart = CFAbsoluteTimeGetCurrent()
+    let newest = ClipboardItem(
+        contentHash: "h-new",
+        type: .text,
+        textContent: "Swift concurrency note",
+        sourceApp: "Xcode",
+        lastUsedAt: base.addingTimeInterval(9999)
+    )
+    engine.upsert(newest, maxUnpinned: 500)
+    let incMs = (CFAbsoluteTimeGetCurrent() - incStart) * 1000
+    print(String(format: "    ⚡ Incremental live upsert (500 items): %.3f ms", incMs))
+
+    try check(engine.count == 500, "maxUnpinned=500 should cap unpinned count")
+    try check(engine.search(query: "@xcode").count == 1, "@xcode should match only Xcode entry")
+    try check(engine.search(query: "@wechat entry 1").allSatisfy { $0.sourceApp == "WeChat" }, "@wechat filter failed")
+    try check(engine.search(query: "@chrome swift").isEmpty, "@chrome swift should return empty")
+
+    // Pin an older item and verify it jumps to top
+    engine.setPinned(id: newest.id, isPinned: true)
+    try check(engine.search(filter: .pinned).first?.id == newest.id, "Incremental setPinned failed")
+
+    engine.remove(id: newest.id)
+    try check(engine.search(query: "@xcode").isEmpty, "Incremental remove failed")
+}
+
+// 14. TextTransformer (UPPERCASE, lowercase, trimSingleLine, prettyJSON)
+runTest("TextTransformer 文本转换与 JSON 美化校验") {
+    try check(TextTransformer.transform("Hello World", kind: .uppercase) == "HELLO WORLD", "Uppercase failed")
+    try check(TextTransformer.transform("Hello World", kind: .lowercase) == "hello world", "Lowercase failed")
+    try check(TextTransformer.transform("  line 1 \n\n  line   2 \t ", kind: .trimSingleLine) == "line 1 line 2", "Trim single line failed")
+
+    let rawJSON = #"{"b":2,"a":[1,true],"url":"https://clipo.app"}"#
+    try check(TextTransformer.isValidJSON(rawJSON), "Should recognize valid JSON")
+    try check(!TextTransformer.isValidJSON("plain text {not json}"), "Should reject invalid JSON")
+    let pretty = TextTransformer.transform(rawJSON, kind: .prettyJSON)
+    try check(pretty != nil && pretty!.contains("\n") && pretty!.contains("https://clipo.app"), "Pretty JSON failed")
+}
+
 print("Result: \(passed) passed, \(failed) failed.")
 exit(failed == 0 ? 0 : 1)

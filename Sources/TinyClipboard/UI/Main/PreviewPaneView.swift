@@ -67,9 +67,11 @@ struct PreviewPaneView: View {
             if item.type == .image,
                let url = store.imageStore.url(forRelativePath: item.imagePath),
                FileManager.default.fileExists(atPath: url.path) {
+                headerIconButton(systemName: "square.and.arrow.down", help: store.t("actions.save_image")) {
+                    store.saveImageAs(item)
+                }
                 headerIconButton(systemName: "arrow.up.forward.square", help: store.t("preview.open_preview")) {
-                    NSWorkspace.shared.open(url)
-                    store.onHidePanel?(false)
+                    store.openSelectedExternal(item)
                 }
             }
 

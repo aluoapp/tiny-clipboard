@@ -24,7 +24,7 @@ public final class ClipboardMonitor {
     private var lastSelfWriteChangeCount: Int?
     private let processingQueue = DispatchQueue(label: "com.tinyclipboard.monitor", qos: .utility)
 
-    public var onItemsChanged: (() -> Void)?
+    public var onItemCaptured: ((ClipboardItem) -> Void)?
 
     public init(
         pasteboard: NSPasteboard = .general,
@@ -200,8 +200,9 @@ public final class ClipboardMonitor {
                     imgStore.deleteFiles(relativePaths: pruned)
                 }
 
+                let captured = result.item
                 Task { @MainActor [weak self] in
-                    self?.onItemsChanged?()
+                    self?.onItemCaptured?(captured)
                 }
             } catch {
                 NSLog("[Clipo] Failed to persist clipboard item: \(error.localizedDescription)")

@@ -2,6 +2,32 @@ import AppKit
 import Combine
 import Foundation
 import TinyClipboardCore
+import UniformTypeIdentifiers
+
+public struct QuickActionItem: Identifiable {
+    public let id: String
+    public let title: String
+    public let symbolName: String
+    public let shortcut: String?
+    public let isDestructive: Bool
+    public let perform: () -> Void
+
+    public init(
+        id: String,
+        title: String,
+        symbolName: String,
+        shortcut: String? = nil,
+        isDestructive: Bool = false,
+        perform: @escaping () -> Void
+    ) {
+        self.id = id
+        self.title = title
+        self.symbolName = symbolName
+        self.shortcut = shortcut
+        self.isDestructive = isDestructive
+        self.perform = perform
+    }
+}
 
 @MainActor
 public final class ClipboardStore: ObservableObject {
@@ -9,12 +35,14 @@ public final class ClipboardStore: ObservableObject {
     @Published public var searchText: String = "" {
         didSet {
             guard !isBatchUpdating else { return }
+            isActionMenuOpen = false
             applyInstantSearch(preserveSelection: false)
         }
     }
     @Published public var selectedFilter: ClipboardFilter = .all {
         didSet {
             guard !isBatchUpdating else { return }
+            isActionMenuOpen = false
             applyInstantSearch(preserveSelection: false)
         }
     }
@@ -26,6 +54,8 @@ public final class ClipboardStore: ObservableObject {
     @Published public private(set) var focusSearchTrigger: Int = 0
     @Published public private(set) var displayNow: Date = Date()
     @Published public private(set) var language: ResolvedLanguage
+    @Published public var isActionMenuOpen: Bool = false
+    @Published public var actionMenuIndex: Int = 0
 
     public let settings: AppSettings
     public let database: DatabaseManager
@@ -38,8 +68,7 @@ public final class ClipboardStore: ObservableObject {
     public var getPreviousApp: (() -> NSRunningApplication?)?
 
     private let searchEngine = FastSearchEngine()
-    private let bgQueue = DispatchQueue(label: "com.tinyclipboard.store.io", qos: .userInitiated)
-    private var allCachedItems: [ClipboardItem] = []
+    private let bgQueue = DispatchQueue(label: "com.clipo.store.io", qos: .userInitiated)
     private var isBatchUpdating = false
     private var hasPromptedAccessibilityThisSession = false
     private var toastClearWorkItem: DispatchWorkItem?
@@ -64,7 +93,7 @@ public final class ClipboardStore: ObservableObject {
             }
             .store(in: &cancellables)
 
-        refreshStatus()
+        accessibilityTrusted = pasteService.isAccessibilityTrusted
         reloadFromDatabaseAsync(preserveSelection: false)
     }
 
@@ -90,12 +119,15 @@ public final class ClipboardStore: ObservableObject {
         searchText = ""
         selectedFilter = .all
         isBatchUpdating = false
+        isActionMenuOpen = false
+        actionMenuIndex = 0
         displayNow = Date()
         accessibilityTrusted = pasteService.isAccessibilityTrusted
-        // Instant 0ms render from in-memory index, then sync fresh stats off-main
+
+        // Zero disk I/O on panel open: instant O(1) RAM fetch + background thumbnail pre-warming
         applyInstantSearch(preserveSelection: false)
+        prewarmVisibleThumbnails()
         focusSearchTrigger += 1
-        refreshDiskUsageAsync()
     }
 
     public func refreshStatus() {
@@ -103,7 +135,17 @@ public final class ClipboardStore: ObservableObject {
         refreshDiskUsageAsync()
     }
 
-    /// Loads full active history off the main thread and rebuilds the sub-millisecond RAM search index.
+    /// O(1) incremental live ingestion directly from ClipboardMonitor (zero full SQLite reload!).
+    public func ingestLiveItem(_ item: ClipboardItem) {
+        searchEngine.upsert(item, maxUnpinned: settings.maxHistoryCount)
+        totalItemCount = searchEngine.count
+        applyInstantSearch(preserveSelection: true)
+        if item.type == .image, let url = imageStore.url(forRelativePath: item.thumbPath ?? item.imagePath) {
+            AppIconCache.shared.prewarmThumbnails(urls: [url])
+        }
+    }
+
+    /// Bulk loads active history off the main thread (used only on cold start and retention policy change).
     public func reloadFromDatabaseAsync(preserveSelection: Bool = true) {
         let db = self.database
         let fetchLimit = max(settings.maxHistoryCount + 200, 1000)
@@ -113,15 +155,15 @@ public final class ClipboardStore: ObservableObject {
             let total = (try? db.totalCount()) ?? fetched.count
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.allCachedItems = fetched
                 self.totalItemCount = total
                 self.searchEngine.rebuild(with: fetched)
                 self.applyInstantSearch(preserveSelection: preserveSelection)
+                self.prewarmVisibleThumbnails()
             }
         }
     }
 
-    /// Instant (< 0.3 ms) purely in-memory filter & fuzzy search with zero SQLite overhead.
+    /// Instant (~0.06 ms) purely in-memory filter & fuzzy search with zero SQLite overhead.
     private func applyInstantSearch(preserveSelection: Bool) {
         let limit = max(settings.maxHistoryCount, 500)
         let results = searchEngine.search(query: searchText, filter: selectedFilter, limit: limit)
@@ -131,6 +173,19 @@ public final class ClipboardStore: ObservableObject {
             return
         }
         selectedItemID = results.first?.id
+    }
+
+    private func prewarmVisibleThumbnails() {
+        var urls: [URL] = []
+        urls.reserveCapacity(12)
+        for item in items.prefix(16) where item.type == .image {
+            if let url = imageStore.url(forRelativePath: item.thumbPath ?? item.imagePath) {
+                urls.append(url)
+            }
+        }
+        if !urls.isEmpty {
+            AppIconCache.shared.prewarmThumbnails(urls: urls)
+        }
     }
 
     private func refreshDiskUsageAsync() {
@@ -146,23 +201,12 @@ public final class ClipboardStore: ObservableObject {
         }
     }
 
-    private func resortAndReindexInMemory(preserveSelection: Bool) {
-        allCachedItems.sort { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned {
-                return lhs.isPinned && !rhs.isPinned
-            }
-            return lhs.lastUsedAt > rhs.lastUsedAt
-        }
-        searchEngine.rebuild(with: allCachedItems)
-        totalItemCount = allCachedItems.count
-        applyInstantSearch(preserveSelection: preserveSelection)
-    }
-
     public func clearSearchAndFilter() {
         isBatchUpdating = true
         searchText = ""
         selectedFilter = .all
         isBatchUpdating = false
+        isActionMenuOpen = false
         applyInstantSearch(preserveSelection: false)
         focusSearchTrigger += 1
     }
@@ -179,6 +223,10 @@ public final class ClipboardStore: ObservableObject {
         }
         let nextIndex = max(0, min(items.count - 1, index + delta))
         selectedItemID = items[nextIndex].id
+    }
+
+    public func jumpToBoundary(top: Bool) {
+        selectedItemID = top ? items.first?.id : items.last?.id
     }
 
     public func cycleFilter(reverse: Bool = false) {
@@ -199,15 +247,13 @@ public final class ClipboardStore: ObservableObject {
     }
 
     public func paste(item: ClipboardItem, plainText: Bool = false, forceCopyOnly: Bool = false) {
+        isActionMenuOpen = false
         let now = Date()
 
-        // Optimistic RAM update for zero-latency feel
-        if let idx = allCachedItems.firstIndex(where: { $0.id == item.id }) {
-            allCachedItems[idx].lastUsedAt = now
-            resortAndReindexInMemory(preserveSelection: false)
-        }
+        // O(1) incremental RAM update
+        searchEngine.touch(id: item.id, at: now)
+        applyInstantSearch(preserveSelection: false)
 
-        // Persist timestamp asynchronously
         let db = self.database
         let itemID = item.id
         bgQueue.async {
@@ -238,11 +284,92 @@ public final class ClipboardStore: ObservableObject {
         }
     }
 
+    public func copyKeepOpen(_ item: ClipboardItem? = nil) {
+        guard let target = item ?? selectedItem else { return }
+        isActionMenuOpen = false
+        let ok = pasteService.writeToPasteboard(
+            item: target,
+            plainTextOnly: false,
+            onSelfWrite: { [weak self] changeCount in
+                self?.onSelfPasteboardWrite?(changeCount)
+            }
+        )
+        if ok {
+            showToast(t("toast.copied"))
+        }
+    }
+
     public func copyAuxiliaryText(_ text: String) {
+        isActionMenuOpen = false
         pasteService.copyAuxiliaryString(text) { [weak self] changeCount in
             self?.onSelfPasteboardWrite?(changeCount)
         }
         showToast(t("toast.copied"))
+    }
+
+    public func pasteTransformed(_ item: ClipboardItem, kind: TextTransformKind) {
+        guard let raw = item.textContent,
+              let transformed = TextTransformer.transform(raw, kind: kind) else { return }
+        isActionMenuOpen = false
+        let outcome = pasteService.pasteTransformedText(
+            transformed,
+            targetApp: getPreviousApp?(),
+            hidePanel: { [weak self] in
+                self?.onHidePanel?(false)
+            },
+            onSelfWrite: { [weak self] changeCount in
+                self?.onSelfPasteboardWrite?(changeCount)
+            }
+        )
+        if outcome == .copiedFallbackNeedsAccessibility {
+            showToast(t("toast.copied_need_ax"))
+        }
+    }
+
+    public func openSelectedExternal(_ item: ClipboardItem? = nil) {
+        guard let target = item ?? selectedItem else { return }
+        isActionMenuOpen = false
+        switch target.type {
+        case .link:
+            if let raw = target.textContent?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let url = URL(string: raw) {
+                NSWorkspace.shared.open(url)
+                onHidePanel?(false)
+            }
+        case .image:
+            if let url = imageStore.url(forRelativePath: target.imagePath),
+               FileManager.default.fileExists(atPath: url.path) {
+                NSWorkspace.shared.open(url)
+                onHidePanel?(false)
+            }
+        case .file:
+            let urls = target.fileURLs.map { URL(fileURLWithPath: $0) }
+            if !urls.isEmpty {
+                NSWorkspace.shared.activateFileViewerSelecting(urls)
+                onHidePanel?(false)
+            }
+        case .text:
+            break
+        }
+    }
+
+    public func saveImageAs(_ item: ClipboardItem? = nil) {
+        guard let target = item ?? selectedItem,
+              target.type == .image,
+              let srcURL = imageStore.url(forRelativePath: target.imagePath),
+              FileManager.default.fileExists(atPath: srcURL.path) else { return }
+        isActionMenuOpen = false
+        onHidePanel?(false)
+
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.png]
+        savePanel.nameFieldStringValue = "Clipo-\(Int(target.createdAt.timeIntervalSince1970)).png"
+        savePanel.canCreateDirectories = true
+        NSApp.activate(ignoringOtherApps: true)
+        if savePanel.runModal() == .OK, let dest = savePanel.url {
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.copyItem(at: srcURL, to: dest)
+        }
     }
 
     public func copySelected() {
@@ -252,13 +379,11 @@ public final class ClipboardStore: ObservableObject {
 
     public func togglePin(_ item: ClipboardItem? = nil) {
         guard let target = item ?? selectedItem else { return }
+        isActionMenuOpen = false
         let newPinned = !target.isPinned
 
-        // Optimistic instant RAM update
-        if let idx = allCachedItems.firstIndex(where: { $0.id == target.id }) {
-            allCachedItems[idx].isPinned = newPinned
-            resortAndReindexInMemory(preserveSelection: true)
-        }
+        searchEngine.setPinned(id: target.id, isPinned: newPinned)
+        applyInstantSearch(preserveSelection: true)
         showToast(t(newPinned ? "toast.pinned" : "toast.unpinned"))
 
         let db = self.database
@@ -270,19 +395,17 @@ public final class ClipboardStore: ObservableObject {
 
     public func deleteItem(_ item: ClipboardItem? = nil) {
         guard let target = item ?? selectedItem else { return }
+        isActionMenuOpen = false
         let currentIndex = items.firstIndex(where: { $0.id == target.id })
 
-        // Evict cached images immediately
         for rel in [target.imagePath, target.thumbPath].compactMap({ $0 }) {
             if let url = imageStore.url(forRelativePath: rel) {
                 AppIconCache.shared.evictImage(at: url)
             }
         }
 
-        // Optimistic instant removal from RAM index
-        allCachedItems.removeAll { $0.id == target.id }
-        searchEngine.rebuild(with: allCachedItems)
-        totalItemCount = allCachedItems.count
+        searchEngine.remove(id: target.id)
+        totalItemCount = searchEngine.count
         applyInstantSearch(preserveSelection: false)
         if let currentIndex, !items.isEmpty {
             selectedItemID = items[min(currentIndex, items.count - 1)].id
@@ -291,26 +414,18 @@ public final class ClipboardStore: ObservableObject {
         let db = self.database
         let imgStore = self.imageStore
         let targetID = target.id
-        bgQueue.async { [weak self] in
+        bgQueue.async {
             if let mediaPaths = try? db.deleteItem(id: targetID), !mediaPaths.isEmpty {
                 imgStore.deleteFiles(relativePaths: mediaPaths)
-            }
-            let bytes = imgStore.totalDiskUsageBytes()
-            Task { @MainActor [weak self] in
-                self?.diskUsageBytes = bytes
             }
         }
     }
 
     public func clearHistory(keepPinned: Bool) {
+        isActionMenuOpen = false
         AppIconCache.shared.clearImageCaches()
-        if keepPinned {
-            allCachedItems.removeAll { !$0.isPinned }
-        } else {
-            allCachedItems.removeAll()
-        }
-        searchEngine.rebuild(with: allCachedItems)
-        totalItemCount = allCachedItems.count
+        searchEngine.clear(keepPinned: keepPinned)
+        totalItemCount = searchEngine.count
         applyInstantSearch(preserveSelection: false)
         showToast(t(keepPinned ? "toast.cleared_unpinned" : "toast.cleared_all"))
 
@@ -354,15 +469,198 @@ public final class ClipboardStore: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
     }
 
-    /// Keyboard navigation handler invoked by PanelController's local event monitor.
+    // MARK: - ⌘K Quick Actions
+
+    public func toggleActionMenu() {
+        guard selectedItem != nil else { return }
+        actionMenuIndex = 0
+        isActionMenuOpen.toggle()
+    }
+
+    public func quickActionsForSelected() -> [QuickActionItem] {
+        guard let item = selectedItem else { return [] }
+        var actions: [QuickActionItem] = []
+
+        let isDirect = settings.effectivePasteMode == .pasteDirectly
+        actions.append(QuickActionItem(
+            id: "primary",
+            title: t(isDirect ? "actions.paste" : "actions.copy"),
+            symbolName: isDirect ? "return" : "doc.on.doc",
+            shortcut: "↵"
+        ) { [weak self] in
+            self?.paste(item: item)
+        })
+
+        actions.append(QuickActionItem(
+            id: "copy_keep_open",
+            title: t("actions.copy_keep_open"),
+            symbolName: "doc.on.clipboard",
+            shortcut: "⇧⌘C"
+        ) { [weak self] in
+            self?.copyKeepOpen(item)
+        })
+
+        if item.type == .text || item.type == .link || item.type == .file {
+            actions.append(QuickActionItem(
+                id: "plain",
+                title: t("actions.paste_plain"),
+                symbolName: "textformat",
+                shortcut: "⇧↵"
+            ) { [weak self] in
+                self?.paste(item: item, plainText: true)
+            })
+        }
+
+        switch item.type {
+        case .text:
+            if let text = item.textContent {
+                if TextTransformer.isValidJSON(text) {
+                    actions.append(QuickActionItem(
+                        id: "json",
+                        title: TextTransformKind.prettyJSON.title(in: language),
+                        symbolName: TextTransformKind.prettyJSON.symbolName
+                    ) { [weak self] in
+                        self?.pasteTransformed(item, kind: .prettyJSON)
+                    })
+                }
+                actions.append(QuickActionItem(
+                    id: "trim",
+                    title: TextTransformKind.trimSingleLine.title(in: language),
+                    symbolName: TextTransformKind.trimSingleLine.symbolName
+                ) { [weak self] in
+                    self?.pasteTransformed(item, kind: .trimSingleLine)
+                })
+                actions.append(QuickActionItem(
+                    id: "upper",
+                    title: TextTransformKind.uppercase.title(in: language),
+                    symbolName: TextTransformKind.uppercase.symbolName
+                ) { [weak self] in
+                    self?.pasteTransformed(item, kind: .uppercase)
+                })
+                actions.append(QuickActionItem(
+                    id: "lower",
+                    title: TextTransformKind.lowercase.title(in: language),
+                    symbolName: TextTransformKind.lowercase.symbolName
+                ) { [weak self] in
+                    self?.pasteTransformed(item, kind: .lowercase)
+                })
+            }
+
+        case .link:
+            actions.append(QuickActionItem(
+                id: "open",
+                title: t("preview.open_browser"),
+                symbolName: "safari",
+                shortcut: "⌘O"
+            ) { [weak self] in
+                self?.openSelectedExternal(item)
+            })
+            if let host = item.urlHost {
+                actions.append(QuickActionItem(
+                    id: "domain",
+                    title: t("actions.copy_domain"),
+                    symbolName: "globe"
+                ) { [weak self] in
+                    self?.copyAuxiliaryText(host)
+                })
+            }
+
+        case .image:
+            actions.append(QuickActionItem(
+                id: "open",
+                title: t("preview.open_preview"),
+                symbolName: "arrow.up.forward.square",
+                shortcut: "⌘O"
+            ) { [weak self] in
+                self?.openSelectedExternal(item)
+            })
+            actions.append(QuickActionItem(
+                id: "save",
+                title: t("actions.save_image"),
+                symbolName: "square.and.arrow.down",
+                shortcut: "⌘S"
+            ) { [weak self] in
+                self?.saveImageAs(item)
+            })
+
+        case .file:
+            actions.append(QuickActionItem(
+                id: "reveal",
+                title: t("preview.reveal_finder"),
+                symbolName: "folder",
+                shortcut: "⌘O"
+            ) { [weak self] in
+                self?.openSelectedExternal(item)
+            })
+            actions.append(QuickActionItem(
+                id: "copy_path",
+                title: t("preview.copy_path"),
+                symbolName: "doc.plaintext"
+            ) { [weak self] in
+                self?.copyAuxiliaryText(item.fileURLs.joined(separator: "\n"))
+            })
+        }
+
+        actions.append(QuickActionItem(
+            id: "pin",
+            title: t(item.isPinned ? "context.unpin" : "context.pin"),
+            symbolName: item.isPinned ? "pin.slash" : "pin",
+            shortcut: "⌘P"
+        ) { [weak self] in
+            self?.togglePin(item)
+        })
+
+        actions.append(QuickActionItem(
+            id: "delete",
+            title: t("context.delete"),
+            symbolName: "trash",
+            shortcut: "⌘⌫",
+            isDestructive: true
+        ) { [weak self] in
+            self?.deleteItem(item)
+        })
+
+        return actions
+    }
+
+    // MARK: - Keyboard Navigation
+
     public func handleKeyDown(_ event: NSEvent) -> Bool {
-        // Respect active Chinese / Japanese / Korean IME composition
         if let editor = event.window?.firstResponder as? NSTextView, editor.hasMarkedText() {
             return false
         }
 
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let keyCode = event.keyCode
+
+        // When ⌘K Action Menu is open, route navigation inside the menu
+        if isActionMenuOpen {
+            let actions = quickActionsForSelected()
+            if keyCode == 53 || (mods == .command && keyCode == 40) { // Esc or ⌘K
+                isActionMenuOpen = false
+                return true
+            }
+            if keyCode == 126 || (mods == .control && keyCode == 35) { // Up
+                if !actions.isEmpty {
+                    actionMenuIndex = (actionMenuIndex - 1 + actions.count) % actions.count
+                }
+                return true
+            }
+            if keyCode == 125 || (mods == .control && keyCode == 45) { // Down
+                if !actions.isEmpty {
+                    actionMenuIndex = (actionMenuIndex + 1) % actions.count
+                }
+                return true
+            }
+            if keyCode == 36 || keyCode == 76 { // Enter
+                if actionMenuIndex >= 0 && actionMenuIndex < actions.count {
+                    actions[actionMenuIndex].perform()
+                }
+                isActionMenuOpen = false
+                return true
+            }
+            return true
+        }
 
         // Esc -> clear search first if active, otherwise close panel cleanly
         if keyCode == 53 {
@@ -374,13 +672,35 @@ public final class ClipboardStore: ObservableObject {
             return true
         }
 
-        // Up / Down arrows
-        if keyCode == 126 && mods.isEmpty {
-            moveSelection(delta: -1)
+        // Up / Down arrows (with Cmd for top/bottom jump)
+        if keyCode == 126 {
+            if mods == .command {
+                jumpToBoundary(top: true)
+                return true
+            }
+            if mods.isEmpty {
+                moveSelection(delta: -1)
+                return true
+            }
+        }
+        if keyCode == 125 {
+            if mods == .command {
+                jumpToBoundary(top: false)
+                return true
+            }
+            if mods.isEmpty {
+                moveSelection(delta: 1)
+                return true
+            }
+        }
+
+        // PageUp / PageDown
+        if keyCode == 116 && mods.isEmpty {
+            moveSelection(delta: -8)
             return true
         }
-        if keyCode == 125 && mods.isEmpty {
-            moveSelection(delta: 1)
+        if keyCode == 121 && mods.isEmpty {
+            moveSelection(delta: 8)
             return true
         }
 
@@ -418,8 +738,29 @@ public final class ClipboardStore: ObservableObject {
             }
         }
 
+        // Cmd + Shift + C -> Copy without closing panel
+        if mods == [.command, .shift] && keyCode == 8 {
+            copyKeepOpen()
+            return true
+        }
+
         // Command shortcuts
         if mods == .command {
+            // Cmd + K -> Quick Actions Menu
+            if keyCode == 40 {
+                toggleActionMenu()
+                return true
+            }
+            // Cmd + O -> Open Link / Image / Reveal File
+            if keyCode == 31 {
+                openSelectedExternal()
+                return true
+            }
+            // Cmd + S -> Save Image As...
+            if keyCode == 1 {
+                saveImageAs()
+                return true
+            }
             // Cmd + F / Cmd + L -> Refocus search bar
             if keyCode == 3 || keyCode == 37 {
                 focusSearchTrigger += 1

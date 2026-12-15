@@ -105,8 +105,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
             settings.launchAtLogin = launchAtLoginService.isEnabled
 
-            monitor.onItemsChanged = { [weak self] in
-                self?.store.reloadFromDatabaseAsync(preserveSelection: true)
+            monitor.onItemCaptured = { [weak self] capturedItem in
+                self?.store.ingestLiveItem(capturedItem)
             }
 
             return true

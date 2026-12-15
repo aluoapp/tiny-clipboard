@@ -31,6 +31,26 @@ public struct ClipboardView: View {
                 footerBar
             }
 
+            if store.isActionMenuOpen {
+                Color.black.opacity(0.001)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        store.isActionMenuOpen = false
+                    }
+
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        quickActionsOverlay
+                            .padding(.trailing, 12)
+                            .padding(.bottom, 40)
+                    }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)))
+                .animation(.easeOut(duration: 0.11), value: store.isActionMenuOpen)
+            }
+
             if let toast = store.toastMessage {
                 VStack {
                     Spacer()
@@ -139,10 +159,9 @@ public struct ClipboardView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: 10) {
             shortcutHint(key: "↵", label: store.settings.effectivePasteMode.shortActionLabel(in: store.language))
             shortcutHint(key: "⇧↵", label: store.t("footer.plain_text"))
-            shortcutHint(key: "⌘C", label: store.t("footer.copy"))
             shortcutHint(key: "⌘P", label: store.t("footer.pin"))
             shortcutHint(key: "⌘⌫", label: store.t("footer.delete"))
             shortcutHint(key: "Tab", label: store.t("footer.tab"))
@@ -171,6 +190,27 @@ public struct ClipboardView: View {
                 .help(store.t("footer.grant_ax_help"))
             }
 
+            if store.selectedItem != nil {
+                Button {
+                    store.toggleActionMenu()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(store.t("footer.actions"))
+                            .font(.system(size: 11, weight: .medium))
+                        Text("⌘K")
+                            .font(.system(size: 10, weight: .medium, design: .rounded))
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(Color.primary.opacity(store.isActionMenuOpen ? 0.18 : 0.08))
+                            )
+                    }
+                    .foregroundStyle(store.isActionMenuOpen ? Color.accentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
             Button {
                 store.onHidePanel?(false)
                 store.onOpenSettings?()
@@ -189,6 +229,67 @@ public struct ClipboardView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color.primary.opacity(0.03))
+    }
+
+    private var quickActionsOverlay: some View {
+        let actions = store.quickActionsForSelected()
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(store.t("actions.title"))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+                .padding(.bottom, 3)
+
+            Divider().opacity(0.4)
+
+            ForEach(Array(actions.enumerated()), id: \.element.id) { idx, action in
+                let isActive = store.actionMenuIndex == idx
+                Button {
+                    action.perform()
+                    store.isActionMenuOpen = false
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: action.symbolName)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(action.isDestructive ? .red : (isActive ? Color.accentColor : .secondary))
+                            .frame(width: 16)
+                        Text(action.title)
+                            .font(.system(size: 12, weight: isActive ? .medium : .regular))
+                            .foregroundStyle(action.isDestructive ? .red : .primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 10)
+                        if let shortcut = action.shortcut {
+                            Text(shortcut)
+                                .font(.system(size: 10, design: .rounded))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isActive ? Color.accentColor.opacity(0.18) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.bottom, 5)
+        .frame(width: 248)
+        .background(
+            ZStack {
+                VisualEffectBackground(material: .popover, blendingMode: .withinWindow)
+                Color.primary.opacity(0.04)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.28), radius: 14, y: 6)
     }
 
     private func shortcutHint(key: String, label: String) -> some View {

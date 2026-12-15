@@ -310,13 +310,13 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    /// Clears history items and returns orphaned media paths.
+    /// Clears history items and returns orphaned media paths, compacting WAL immediately.
     @discardableResult
     public func clearAll(keepPinned: Bool) throws -> [String] {
         try queue.sync {
             let whereClause = keepPinned ? "is_pinned = 0" : "1 = 1"
             let paths = try fetchMediaPathsLocked(whereSQL: whereClause, textParam: nil)
-            try execute("DELETE FROM clipboard_items WHERE \(whereClause);")
+            try execute("DELETE FROM clipboard_items WHERE \(whereClause); PRAGMA wal_checkpoint(TRUNCATE);")
             return paths
         }
     }

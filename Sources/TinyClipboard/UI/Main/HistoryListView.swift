@@ -76,7 +76,9 @@ struct HistoryListView: View {
             imageStore: store.imageStore,
             now: store.displayNow,
             language: store.language,
-            searchQuery: store.searchText
+            searchQuery: store.searchText,
+            onTogglePin: { store.togglePin(item) },
+            onDelete: { store.deleteItem(item) }
         )
         .id(item.id)
         .contentShape(Rectangle())
@@ -93,6 +95,9 @@ struct HistoryListView: View {
         }
         .onTapGesture(count: 1) {
             store.selectedItemID = item.id
+            if store.settings.singleClickToPaste {
+                store.paste(item: item)
+            }
         }
         .contextMenu {
             Button(store.settings.effectivePasteMode == .pasteDirectly ? store.t("context.paste") : store.t("context.copy")) {
@@ -166,6 +171,8 @@ private struct HistoryRowView: View {
     let now: Date
     let language: ResolvedLanguage
     let searchQuery: String
+    let onTogglePin: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
         HStack(spacing: 9) {
@@ -200,7 +207,27 @@ private struct HistoryRowView: View {
 
             Spacer(minLength: 4)
 
-            if let shortcutIndex {
+            if isHovered {
+                HStack(spacing: 4) {
+                    Button(action: onTogglePin) {
+                        Image(systemName: item.isPinned ? "pin.slash" : "pin")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if let shortcutIndex {
                 Text("⌘\(shortcutIndex)")
                     .font(.system(size: 10, weight: .medium, design: .rounded))
                     .foregroundStyle(isSelected ? .primary : .tertiary)

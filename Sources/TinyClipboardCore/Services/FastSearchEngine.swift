@@ -1,11 +1,11 @@
 import Foundation
 
-/// Ultra-fast in-memory search & fuzzy-ranking engine powered by contiguous UTF-8 byte scanning.
-/// Self-synchronizing UTF-8 matching works identically for English, Simplified/Traditional Chinese,
-/// Japanese, and Emoji while avoiding Swift grapheme-cluster overhead (~50x faster than String.contains).
+/// Ultra-fast in-memory search & fuzzy-ranking engine powered by contiguous UTF-8 byte scanning
+/// and O(1)/O(N) incremental updates (no full rebuilds on copy, pin, touch, or delete).
+/// Supports `@app` prefix filtering (e.g., `@chrome swift`) and ASCII shorthand fuzzy matching.
 public final class FastSearchEngine {
     private struct Entry {
-        let item: ClipboardItem
+        var item: ClipboardItem
         let titleBytes: [UInt8]
         let textBytes: [UInt8]
         let sourceBytes: [UInt8]
@@ -18,45 +18,84 @@ public final class FastSearchEngine {
 
     public var count: Int { entries.count }
 
-    /// Rebuilds the lightweight in-memory index from sorted items (pinned DESC, lastUsedAt DESC).
+    public var allItems: [ClipboardItem] {
+        entries.map(\.item)
+    }
+
+    /// Bulk-builds the index from pre-sorted items (pinned DESC, lastUsedAt DESC).
     public func rebuild(with items: [ClipboardItem]) {
         entries.removeAll(keepingCapacity: true)
         entries.reserveCapacity(items.count)
         for item in items {
-            let titleBytes = Array(item.previewTitle.lowercased().utf8)
-            let textBytes: [UInt8]
-            if let raw = item.textContent {
-                let slice = raw.count > 4096 ? String(raw.prefix(4096)) : raw
-                textBytes = Array(slice.lowercased().utf8)
-            } else {
-                textBytes = []
-            }
-            let sourceBytes = item.sourceApp.map { Array($0.lowercased().utf8) } ?? []
-            let filesBytes = item.fileURLs.isEmpty
-                ? []
-                : Array(item.fileURLs.joined(separator: "\n").lowercased().utf8)
+            entries.append(makeEntry(for: item))
+        }
+    }
 
-            entries.append(Entry(
-                item: item,
-                titleBytes: titleBytes,
-                textBytes: textBytes,
-                sourceBytes: sourceBytes,
-                filesBytes: filesBytes
-            ))
+    /// Incrementally inserts or updates a single item without re-encoding all other items.
+    public func upsert(_ item: ClipboardItem, maxUnpinned: Int? = nil) {
+        if let idx = entries.firstIndex(where: { $0.item.id == item.id || $0.item.contentHash == item.contentHash }) {
+            entries.remove(at: idx)
+        }
+        let newEntry = makeEntry(for: item)
+        insertSorted(newEntry)
+
+        if let maxUnpinned, maxUnpinned > 0 {
+            var unpinnedSeen = 0
+            entries.removeAll { entry in
+                if entry.item.isPinned { return false }
+                unpinnedSeen += 1
+                return unpinnedSeen > maxUnpinned
+            }
+        }
+    }
+
+    /// Incrementally toggles pin state and repositions the single affected item.
+    public func setPinned(id: UUID, isPinned: Bool) {
+        guard let idx = entries.firstIndex(where: { $0.item.id == id }) else { return }
+        var entry = entries.remove(at: idx)
+        entry.item.isPinned = isPinned
+        insertSorted(entry)
+    }
+
+    /// Incrementally updates `lastUsedAt` and bubbles the item up within its pin group.
+    public func touch(id: UUID, at date: Date) {
+        guard let idx = entries.firstIndex(where: { $0.item.id == id }) else { return }
+        var entry = entries.remove(at: idx)
+        entry.item.lastUsedAt = date
+        insertSorted(entry)
+    }
+
+    /// Incrementally removes one item in O(N) pointer shift with zero re-encoding.
+    public func remove(id: UUID) {
+        entries.removeAll { $0.item.id == id }
+    }
+
+    /// Incrementally clears unpinned or all entries.
+    public func clear(keepPinned: Bool) {
+        if keepPinned {
+            entries.removeAll { !$0.item.isPinned }
+        } else {
+            entries.removeAll(keepingCapacity: true)
         }
     }
 
     public func search(
-        query: String,
+        query: String = "",
         filter: ClipboardFilter = .all,
         limit: Int = 500
     ) -> [ClipboardItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Fast path: no search query — entries are already pre-sorted
+        // Fast path: no search query — entries are already maintained in exact sorted order
         if trimmed.isEmpty {
             if filter == .all {
-                return Array(entries.prefix(limit).map(\.item))
+                let count = min(limit, entries.count)
+                var out: [ClipboardItem] = []
+                out.reserveCapacity(count)
+                for i in 0..<count {
+                    out.append(entries[i].item)
+                }
+                return out
             }
             var out: [ClipboardItem] = []
             out.reserveCapacity(min(limit, entries.count))
@@ -69,13 +108,26 @@ public final class FastSearchEngine {
             return out
         }
 
-        let tokenBytesList: [[UInt8]] = trimmed
+        // Parse tokens; `@app` targets sourceApp specifically
+        struct ParsedToken {
+            let bytes: [UInt8]
+            let sourceOnly: Bool
+        }
+
+        let tokens: [ParsedToken] = trimmed
             .lowercased()
             .split(whereSeparator: { $0.isWhitespace })
-            .map { Array($0.utf8) }
+            .compactMap { rawSub in
+                if rawSub.hasPrefix("@") {
+                    let stripped = rawSub.dropFirst()
+                    guard !stripped.isEmpty else { return nil }
+                    return ParsedToken(bytes: Array(stripped.utf8), sourceOnly: true)
+                }
+                return ParsedToken(bytes: Array(rawSub.utf8), sourceOnly: false)
+            }
 
-        guard !tokenBytesList.isEmpty else {
-            return Array(entries.prefix(limit).map(\.item))
+        guard !tokens.isEmpty else {
+            return search(query: "", filter: filter, limit: limit)
         }
 
         var scored: [(item: ClipboardItem, score: Int)] = []
@@ -83,8 +135,60 @@ public final class FastSearchEngine {
 
         for entry in entries {
             guard matchesFilter(entry.item, filter: filter) else { continue }
-            guard let score = scoreEntry(entry, tokens: tokenBytesList) else { continue }
-            scored.append((entry.item, score))
+            var totalScore = 0
+            var matchedAll = true
+
+            for token in tokens {
+                var tokenScore = 0
+                if token.sourceOnly {
+                    if hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
+                        tokenScore = 90
+                    } else if containsBytes(entry.sourceBytes, needle: token.bytes) {
+                        tokenScore = 65
+                    } else if token.bytes.count >= 2 && token.bytes.count <= 16 && isPureASCII(token.bytes),
+                              let fuzzyApp = fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
+                        tokenScore = fuzzyApp
+                    }
+                } else {
+                    if hasPrefixBytes(entry.titleBytes, prefix: token.bytes) {
+                        tokenScore = 100
+                    } else if containsBytes(entry.titleBytes, needle: token.bytes) {
+                        tokenScore = 75
+                    }
+
+                    if tokenScore == 0, containsBytes(entry.textBytes, needle: token.bytes) {
+                        tokenScore = 55
+                    }
+
+                    if tokenScore < 65, hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
+                        tokenScore = max(tokenScore, 65)
+                    } else if tokenScore < 45, containsBytes(entry.sourceBytes, needle: token.bytes) {
+                        tokenScore = max(tokenScore, 45)
+                    }
+
+                    if tokenScore == 0, !entry.filesBytes.isEmpty, containsBytes(entry.filesBytes, needle: token.bytes) {
+                        tokenScore = 50
+                    }
+
+                    if tokenScore == 0, token.bytes.count >= 2, token.bytes.count <= 16, isPureASCII(token.bytes) {
+                        if let fuzzy = fuzzyASCIIScore(needle: token.bytes, haystack: entry.titleBytes) {
+                            tokenScore = fuzzy
+                        } else if let fuzzyApp = fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
+                            tokenScore = fuzzyApp
+                        }
+                    }
+                }
+
+                if tokenScore == 0 {
+                    matchedAll = false
+                    break
+                }
+                totalScore += tokenScore
+            }
+
+            if matchedAll {
+                scored.append((entry.item, totalScore))
+            }
         }
 
         scored.sort { lhs, rhs in
@@ -97,7 +201,13 @@ public final class FastSearchEngine {
             return lhs.item.lastUsedAt > rhs.item.lastUsedAt
         }
 
-        return Array(scored.prefix(limit).map(\.item))
+        let count = min(limit, scored.count)
+        var out: [ClipboardItem] = []
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            out.append(scored[i].item)
+        }
+        return out
     }
 
     /// Returns case-insensitive substring ranges for highlighting matched query terms in UI.
@@ -105,6 +215,7 @@ public final class FastSearchEngine {
         let tokens = query
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(whereSeparator: { $0.isWhitespace })
+            .filter { !$0.hasPrefix("@") }
             .map(String.init)
         guard !tokens.isEmpty, !text.isEmpty else { return [] }
 
@@ -125,6 +236,41 @@ public final class FastSearchEngine {
         return ranges
     }
 
+    // MARK: - Private Helpers
+
+    private func makeEntry(for item: ClipboardItem) -> Entry {
+        let titleBytes = Array(item.previewTitle.lowercased().utf8)
+        let textBytes: [UInt8]
+        if let raw = item.textContent {
+            let slice = raw.count > 4096 ? String(raw.prefix(4096)) : raw
+            textBytes = Array(slice.lowercased().utf8)
+        } else {
+            textBytes = []
+        }
+        let sourceBytes = item.sourceApp.map { Array($0.lowercased().utf8) } ?? []
+        let filesBytes = item.fileURLs.isEmpty
+            ? []
+            : Array(item.fileURLs.joined(separator: "\n").lowercased().utf8)
+
+        return Entry(
+            item: item,
+            titleBytes: titleBytes,
+            textBytes: textBytes,
+            sourceBytes: sourceBytes,
+            filesBytes: filesBytes
+        )
+    }
+
+    private func insertSorted(_ entry: Entry) {
+        let insertIndex = entries.firstIndex { existing in
+            if entry.item.isPinned != existing.item.isPinned {
+                return entry.item.isPinned && !existing.item.isPinned
+            }
+            return entry.item.lastUsedAt >= existing.item.lastUsedAt
+        } ?? entries.endIndex
+        entries.insert(entry, at: insertIndex)
+    }
+
     @inline(__always)
     private func matchesFilter(_ item: ClipboardItem, filter: ClipboardFilter) -> Bool {
         switch filter {
@@ -135,46 +281,6 @@ public final class FastSearchEngine {
         case .image: return item.type == .image
         case .file: return item.type == .file
         }
-    }
-
-    private func scoreEntry(_ entry: Entry, tokens: [[UInt8]]) -> Int? {
-        var totalScore = 0
-        for token in tokens {
-            var tokenScore = 0
-
-            if hasPrefixBytes(entry.titleBytes, prefix: token) {
-                tokenScore = 100
-            } else if containsBytes(entry.titleBytes, needle: token) {
-                tokenScore = 75
-            }
-
-            if tokenScore == 0, containsBytes(entry.textBytes, needle: token) {
-                tokenScore = 55
-            }
-
-            if tokenScore < 65, hasPrefixBytes(entry.sourceBytes, prefix: token) {
-                tokenScore = max(tokenScore, 65)
-            } else if tokenScore < 45, containsBytes(entry.sourceBytes, needle: token) {
-                tokenScore = max(tokenScore, 45)
-            }
-
-            if tokenScore == 0, !entry.filesBytes.isEmpty, containsBytes(entry.filesBytes, needle: token) {
-                tokenScore = 50
-            }
-
-            // ASCII shorthand fuzzy subsequence fallback (e.g. "tcn" -> "TinyClipboard Native")
-            if tokenScore == 0, token.count >= 2, token.count <= 16, isPureASCII(token) {
-                if let fuzzy = fuzzyASCIIScore(needle: token, haystack: entry.titleBytes) {
-                    tokenScore = fuzzy
-                } else if let fuzzyApp = fuzzyASCIIScore(needle: token, haystack: entry.sourceBytes) {
-                    tokenScore = fuzzyApp
-                }
-            }
-
-            guard tokenScore > 0 else { return nil }
-            totalScore += tokenScore
-        }
-        return totalScore
     }
 
     @inline(__always)

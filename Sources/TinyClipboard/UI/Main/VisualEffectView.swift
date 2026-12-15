@@ -92,121 +92,56 @@ public struct FocusableSearchField: NSViewRepresentable {
     }
 }
 
-/// Non-blocking image loader using NSCache + background decoding (avoids main-thread stalls).
-@MainActor
-final class AsyncImageLoader: ObservableObject {
-    @Published var image: NSImage?
-    private var loadedURL: URL?
-
-    func load(url: URL?, isThumbnail: Bool) {
-        guard let url else {
-            loadedURL = nil
-            image = nil
-            return
-        }
-        if loadedURL == url, image != nil { return }
-        loadedURL = url
-
-        if isThumbnail {
-            if let hit = AppIconCache.shared.cachedThumbnail(at: url) {
-                self.image = hit
-                return
-            }
-            self.image = nil
-            AppIconCache.shared.loadThumbnailAsync(at: url) { [weak self] decoded in
-                guard let self, self.loadedURL == url else { return }
-                self.image = decoded
-            }
-        } else {
-            if let hit = AppIconCache.shared.cachedPreviewImage(at: url) {
-                self.image = hit
-                return
-            }
-            self.image = nil
-            AppIconCache.shared.loadPreviewImageAsync(at: url) { [weak self] decoded in
-                guard let self, self.loadedURL == url else { return }
-                self.image = decoded
-            }
-        }
-    }
-}
-
+/// Zero-allocation thumbnail view backed by shared AppIconCache (eliminates per-row ObservableObject churn).
 struct AsyncThumbnailImage: View {
     let url: URL?
-    @ObservedObject private var loader: AsyncImageLoader
-
-    init(url: URL?) {
-        self.url = url
-        let l = AsyncImageLoader()
-        if let url, let cached = AppIconCache.shared.cachedThumbnail(at: url) {
-            l.image = cached
-        }
-        self._loader = ObservedObject(wrappedValue: l)
-    }
+    @ObservedObject private var cache = AppIconCache.shared
 
     var body: some View {
-        Group {
-            if let img = loader.image {
-                Image(nsImage: img)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                ZStack {
-                    Color.primary.opacity(0.06)
-                    Image(systemName: "photo")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                }
+        let _ = cache.imageRevision
+        if let img = cache.thumbnail(for: url) {
+            Image(nsImage: img)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+        } else {
+            ZStack {
+                Color.primary.opacity(0.06)
+                Image(systemName: "photo")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
             }
-        }
-        .onAppear {
-            loader.load(url: url, isThumbnail: true)
         }
     }
 }
 
+/// Zero-allocation preview image view backed by shared AppIconCache.
 struct AsyncPreviewImage: View {
     let url: URL?
     let missingText: String
     let maxSize: CGSize
-    @ObservedObject private var loader: AsyncImageLoader
-
-    init(url: URL?, missingText: String, maxSize: CGSize) {
-        self.url = url
-        self.missingText = missingText
-        self.maxSize = maxSize
-        let l = AsyncImageLoader()
-        if let url, let cached = AppIconCache.shared.cachedPreviewImage(at: url) {
-            l.image = cached
-        }
-        self._loader = ObservedObject(wrappedValue: l)
-    }
+    @ObservedObject private var cache = AppIconCache.shared
 
     var body: some View {
-        Group {
-            if let img = loader.image {
-                Image(nsImage: img)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: maxSize.width, maxHeight: maxSize.height)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
-            } else if let url, FileManager.default.fileExists(atPath: url.path) {
-                ProgressView()
-                    .controlSize(.small)
-            } else {
-                VStack(spacing: 6) {
-                    Image(systemName: "photo.badge.exclamationmark")
-                        .font(.system(size: 24))
-                        .foregroundStyle(.secondary)
-                    Text(missingText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
+        let _ = cache.imageRevision
+        if let img = cache.previewImage(for: url) {
+            Image(nsImage: img)
+                .resizable()
+                .aspectRatio(contentMode: .fit)
+                .frame(maxWidth: maxSize.width, maxHeight: maxSize.height)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
+        } else if let url, FileManager.default.fileExists(atPath: url.path) {
+            ProgressView()
+                .controlSize(.small)
+        } else {
+            VStack(spacing: 6) {
+                Image(systemName: "photo.badge.exclamationmark")
+                    .font(.system(size: 24))
+                    .foregroundStyle(.secondary)
+                Text(missingText)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
             }
-        }
-        .onAppear {
-            loader.load(url: url, isThumbnail: false)
         }
     }
 }

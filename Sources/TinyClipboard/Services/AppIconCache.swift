@@ -2,16 +2,21 @@ import AppKit
 import Foundation
 
 @MainActor
-public final class AppIconCache {
+public final class AppIconCache: ObservableObject {
     public static let shared = AppIconCache()
+
+    /// Incremented whenever an off-main image decode finishes; avoids per-row ObservableObject churn.
+    @Published public private(set) var imageRevision: UInt64 = 0
+
     private var iconCache: [String: NSImage] = [:]
     private var cachedMascot: NSImage?
     private var cachedTemplateMark: NSImage?
-    private let decodeQueue = DispatchQueue(label: "com.tinyclipboard.image.decode", qos: .userInitiated, attributes: .concurrent)
+    private var inFlightPaths: Set<String> = []
+    private let decodeQueue = DispatchQueue(label: "com.clipo.image.decode", qos: .userInitiated, attributes: .concurrent)
 
     private let thumbCache: NSCache<NSString, NSImage> = {
         let c = NSCache<NSString, NSImage>()
-        c.countLimit = 160
+        c.countLimit = 200
         c.totalCostLimit = 8 * 1024 * 1024 // ~8 MB max for thumbnails
         return c
     }()
@@ -60,50 +65,67 @@ public final class AppIconCache {
         return icon
     }
 
-    public func cachedThumbnail(at url: URL) -> NSImage? {
-        thumbCache.object(forKey: url.path as NSString)
+    /// O(1) cache lookup; schedules off-main decoding automatically on cache miss with zero per-row allocations.
+    public func thumbnail(for url: URL?) -> NSImage? {
+        guard let url else { return nil }
+        let key = url.path
+        if let hit = thumbCache.object(forKey: key as NSString) {
+            return hit
+        }
+        scheduleDecode(url: url, isThumbnail: true)
+        return nil
     }
 
-    public func loadThumbnailAsync(at url: URL, completion: @escaping @MainActor (NSImage?) -> Void) {
+    /// O(1) cache lookup for full-resolution preview image; schedules background decode on miss.
+    public func previewImage(for url: URL?) -> NSImage? {
+        guard let url else { return nil }
+        let key = url.path
+        if let hit = previewImageCache.object(forKey: key as NSString) {
+            return hit
+        }
+        scheduleDecode(url: url, isThumbnail: false)
+        return nil
+    }
+
+    /// Pre-warms visible thumbnails off the main thread when the panel opens.
+    public func prewarmThumbnails(urls: [URL]) {
+        for url in urls {
+            let key = url.path
+            if thumbCache.object(forKey: key as NSString) == nil {
+                scheduleDecode(url: url, isThumbnail: true)
+            }
+        }
+    }
+
+    private func scheduleDecode(url: URL, isThumbnail: Bool) {
+        let flightKey = (isThumbnail ? "t:" : "p:") + url.path
+        guard !inFlightPaths.contains(flightKey) else { return }
+        inFlightPaths.insert(flightKey)
         let pathKey = url.path
-        if let cached = thumbCache.object(forKey: pathKey as NSString) {
-            completion(cached)
-            return
-        }
-        decodeQueue.async { [weak self] in
-            guard let image = NSImage(contentsOf: url) else {
-                Task { @MainActor in completion(nil) }
-                return
-            }
-            _ = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            let cost = max(1, Int(image.size.width * image.size.height * 4))
-            Task { @MainActor [weak self] in
-                self?.thumbCache.setObject(image, forKey: pathKey as NSString, cost: cost)
-                completion(image)
-            }
-        }
-    }
 
-    public func cachedPreviewImage(at url: URL) -> NSImage? {
-        previewImageCache.object(forKey: url.path as NSString)
-    }
-
-    public func loadPreviewImageAsync(at url: URL, completion: @escaping @MainActor (NSImage?) -> Void) {
-        let pathKey = url.path
-        if let cached = previewImageCache.object(forKey: pathKey as NSString) {
-            completion(cached)
-            return
-        }
         decodeQueue.async { [weak self] in
-            guard let image = NSImage(contentsOf: url) else {
-                Task { @MainActor in completion(nil) }
-                return
+            let decoded: NSImage?
+            let cost: Int
+            if let image = NSImage(contentsOf: url) {
+                _ = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                cost = max(1, Int(image.size.width * image.size.height * 4))
+                decoded = image
+            } else {
+                cost = 0
+                decoded = nil
             }
-            _ = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-            let cost = max(1, Int(image.size.width * image.size.height * 4))
+
             Task { @MainActor [weak self] in
-                self?.previewImageCache.setObject(image, forKey: pathKey as NSString, cost: cost)
-                completion(image)
+                guard let self else { return }
+                self.inFlightPaths.remove(flightKey)
+                if let decoded {
+                    if isThumbnail {
+                        self.thumbCache.setObject(decoded, forKey: pathKey as NSString, cost: cost)
+                    } else {
+                        self.previewImageCache.setObject(decoded, forKey: pathKey as NSString, cost: cost)
+                    }
+                    self.imageRevision &+= 1
+                }
             }
         }
     }
@@ -122,5 +144,6 @@ public final class AppIconCache {
     public func clearImageCaches() {
         thumbCache.removeAllObjects()
         previewImageCache.removeAllObjects()
+        imageRevision &+= 1
     }
 }

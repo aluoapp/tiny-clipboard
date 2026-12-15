@@ -106,6 +106,7 @@ public final class AppSettings: ObservableObject {
         static let hotkeyKeyCode = "tc.hotkeyKeyCode"
         static let hotkeyModifiers = "tc.hotkeyModifiers"
         static let plainTextByDefault = "tc.plainTextByDefault"
+        static let singleClickToPaste = "tc.singleClickToPaste"
         static let isMonitoringPaused = "tc.isMonitoringPaused"
         static let launchAtLogin = "tc.launchAtLogin"
     }
@@ -145,6 +146,10 @@ public final class AppSettings: ObservableObject {
 
     @Published public var plainTextByDefault: Bool {
         didSet { defaults.set(plainTextByDefault, forKey: Keys.plainTextByDefault) }
+    }
+
+    @Published public var singleClickToPaste: Bool {
+        didSet { defaults.set(singleClickToPaste, forKey: Keys.singleClickToPaste) }
     }
 
     @Published public var isMonitoringPaused: Bool {
@@ -207,6 +212,7 @@ public final class AppSettings: ObservableObject {
         }
 
         self.plainTextByDefault = defaults.bool(forKey: Keys.plainTextByDefault)
+        self.singleClickToPaste = defaults.bool(forKey: Keys.singleClickToPaste)
         self.isMonitoringPaused = defaults.bool(forKey: Keys.isMonitoringPaused)
         self.launchAtLogin = defaults.bool(forKey: Keys.launchAtLogin)
     }

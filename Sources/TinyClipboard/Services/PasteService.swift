@@ -76,6 +76,41 @@ public final class PasteService {
         }
     }
 
+    /// Writes a transformed text string and optionally auto-pastes it into the active app.
+    public func pasteTransformedText(
+        _ text: String,
+        targetApp: NSRunningApplication?,
+        hidePanel: () -> Void,
+        onSelfWrite: ((Int) -> Void)? = nil
+    ) -> PasteOutcome {
+        copyAuxiliaryString(text, onSelfWrite: onSelfWrite)
+        let wantsDirectPaste = settings.effectivePasteMode == .pasteDirectly
+
+        #if APP_STORE
+        hidePanel()
+        return .copiedOnly
+        #else
+        guard wantsDirectPaste else {
+            hidePanel()
+            return .copiedOnly
+        }
+        guard AXIsProcessTrusted() else {
+            hidePanel()
+            return .copiedFallbackNeedsAccessibility
+        }
+        hidePanel()
+        if let targetApp,
+           !targetApp.isTerminated,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier != targetApp.processIdentifier {
+            targetApp.activate(options: [])
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            Self.postCommandV()
+        }
+        return .pastedDirectly
+        #endif
+    }
+
     /// Writes `item` into the system pasteboard and notifies `onSelfWrite` with the new changeCount.
     @discardableResult
     public func writeToPasteboard(
