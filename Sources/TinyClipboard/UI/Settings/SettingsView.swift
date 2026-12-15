@@ -1,0 +1,430 @@
+import AppKit
+import SwiftUI
+import TinyClipboardCore
+
+@MainActor
+final class SettingsViewModel: ObservableObject {
+    @Published var isRecordingHotkey = false
+    @Published var hotkeyError: String?
+    @Published var newBundleID = ""
+    @Published var showClearAllConfirm = false
+    private var recorderMonitor: Any?
+    private var onRecordingChanged: ((Bool) -> Void)?
+
+    func startRecording(
+        onRecordingChanged: @escaping (Bool) -> Void,
+        onRecorded: @escaping (HotkeyConfig) -> Void
+    ) {
+        stopRecording()
+        self.onRecordingChanged = onRecordingChanged
+        onRecordingChanged(true)
+        isRecordingHotkey = true
+        recorderMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 {
+                self.stopRecording()
+                return nil
+            }
+            let carbonMods = HotkeyManager.carbonModifiers(from: event.modifierFlags)
+            guard carbonMods != 0 else {
+                return nil
+            }
+            let config = HotkeyConfig(keyCode: UInt32(event.keyCode), carbonModifiers: carbonMods)
+            self.stopRecording(restorePrevious: false)
+            onRecorded(config)
+            return nil
+        }
+    }
+
+    func stopRecording(restorePrevious: Bool = true) {
+        if let recorderMonitor {
+            NSEvent.removeMonitor(recorderMonitor)
+            self.recorderMonitor = nil
+        }
+        let wasRecording = isRecordingHotkey
+        isRecordingHotkey = false
+        if wasRecording && restorePrevious {
+            onRecordingChanged?(false)
+        }
+    }
+
+    deinit {
+        if let recorderMonitor {
+            NSEvent.removeMonitor(recorderMonitor)
+        }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var store: ClipboardStore
+    @ObservedObject var settings: AppSettings
+    @ObservedObject var viewModel: SettingsViewModel
+    let onHotkeyChanged: (HotkeyConfig) -> Bool
+    let onHotkeyRecordingChanged: (Bool) -> Void
+    let onLaunchAtLoginChanged: (Bool) -> Void
+
+    private var lang: ResolvedLanguage { settings.resolvedLanguage }
+    private func t(_ key: String) -> String { L10n.string(key, language: lang) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            mascotHeader
+            Divider().opacity(0.4)
+            TabView {
+                generalTab
+                    .tabItem { Label(t("settings.tab.general"), systemImage: "gearshape") }
+
+                storageTab
+                    .tabItem { Label(t("settings.tab.storage"), systemImage: "internaldrive") }
+
+                privacyTab
+                    .tabItem { Label(t("settings.tab.privacy"), systemImage: "hand.raised") }
+            }
+            .padding(14)
+        }
+        .frame(width: 520, height: 470)
+        .onAppear {
+            store.refreshStatus()
+        }
+        .onDisappear {
+            viewModel.stopRecording()
+        }
+    }
+
+    private var mascotHeader: some View {
+        HStack(spacing: 12) {
+            if let mascot = AppIconCache.shared.mascotLogo {
+                Image(nsImage: mascot)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 44, height: 44)
+                    .shadow(color: Color.black.opacity(0.14), radius: 4, y: 2)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("Clipo")
+                        .font(.system(size: 14.5, weight: .semibold))
+                    Text("v1.1")
+                        .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                }
+                Text(BuildChannel.displayName(in: lang))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(L10n.format("list.count", language: lang, store.totalItemCount))
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.06)))
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .background(Color.primary.opacity(0.025))
+    }
+
+    // MARK: - General
+
+    private var generalTab: some View {
+        Form {
+            Section(t("settings.section.hotkey")) {
+                HStack {
+                    Text(t("settings.hotkey.label"))
+                    Spacer()
+
+                    Button {
+                        if viewModel.isRecordingHotkey {
+                            viewModel.stopRecording()
+                        } else {
+                            viewModel.startRecording(onRecordingChanged: onHotkeyRecordingChanged) { newConfig in
+                                applyHotkey(newConfig)
+                            }
+                        }
+                    } label: {
+                        Text(viewModel.isRecordingHotkey ? t("settings.hotkey.recording") : settings.hotkey.displayString)
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .foregroundStyle(viewModel.isRecordingHotkey ? Color.accentColor : .primary)
+                            .frame(minWidth: 110)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(viewModel.isRecordingHotkey ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.08))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(viewModel.isRecordingHotkey ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button(t("settings.hotkey.reset")) {
+                        viewModel.stopRecording()
+                        applyHotkey(.default)
+                    }
+                    .controlSize(.small)
+                }
+
+                HStack(spacing: 6) {
+                    Text(t("settings.hotkey.presets"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    ForEach(HotkeyConfig.presets, id: \.label) { preset in
+                        let isCurrent = settings.hotkey == preset.config
+                        Button(preset.label) {
+                            viewModel.stopRecording()
+                            applyHotkey(preset.config)
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                        .tint(isCurrent ? .accentColor : .secondary)
+                    }
+                }
+
+                if let hotkeyError = viewModel.hotkeyError {
+                    Text(hotkeyError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
+                }
+            }
+
+            Section(L10n.format("settings.section.paste", language: lang, BuildChannel.displayName(in: lang))) {
+                if BuildChannel.isAppStore {
+                    HStack {
+                        Text(t("settings.paste.enter_action"))
+                        Spacer()
+                        Text(t("settings.paste.sandbox_value"))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(t("settings.paste.sandbox_note"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker(t("settings.paste.enter_action"), selection: $settings.pasteActionMode) {
+                        ForEach(PasteActionMode.allCases) { mode in
+                            Text(mode.title(in: lang)).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.radioGroup)
+
+                    if settings.pasteActionMode == .pasteDirectly {
+                        HStack {
+                            Label(
+                                store.accessibilityTrusted ? t("settings.ax.granted") : t("settings.ax.needed"),
+                                systemImage: store.accessibilityTrusted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                            )
+                            .font(.system(size: 12))
+                            .foregroundStyle(store.accessibilityTrusted ? .green : .orange)
+
+                            Spacer()
+
+                            if !store.accessibilityTrusted {
+                                Button(t("settings.ax.grant")) {
+                                    store.pasteService.requestAccessibilityPermission()
+                                    store.pasteService.openAccessibilitySettings()
+                                }
+                                .controlSize(.small)
+                            }
+                            Button(t("settings.ax.refresh")) {
+                                store.refreshStatus()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+
+                Toggle(t("settings.paste.plain_default"), isOn: $settings.plainTextByDefault)
+            }
+
+            Section(t("settings.section.system")) {
+                Picker(t("settings.language.label"), selection: $settings.language) {
+                    Text(L10n.string("language.system", language: lang)).tag(AppLanguage.system)
+                    Text("English").tag(AppLanguage.en)
+                    Text("简体中文").tag(AppLanguage.zhHans)
+                    Text("繁體中文").tag(AppLanguage.zhHant)
+                    Text("日本語").tag(AppLanguage.ja)
+                }
+
+                Toggle(t("settings.launch_at_login"), isOn: Binding(
+                    get: { settings.launchAtLogin },
+                    set: { newVal in
+                        settings.launchAtLogin = newVal
+                        onLaunchAtLoginChanged(newVal)
+                    }
+                ))
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func applyHotkey(_ newConfig: HotkeyConfig) {
+        if onHotkeyChanged(newConfig) {
+            settings.hotkey = newConfig
+            viewModel.hotkeyError = nil
+        } else {
+            onHotkeyRecordingChanged(false)
+            viewModel.hotkeyError = L10n.format("settings.hotkey.conflict", language: lang, newConfig.displayString)
+        }
+    }
+
+    // MARK: - Storage
+
+    private var storageTab: some View {
+        Form {
+            Section(t("settings.section.retention")) {
+                Picker(t("settings.retention.max_count"), selection: $settings.maxHistoryCount) {
+                    Text(L10n.format("settings.retention.count_option", language: lang, 100)).tag(100)
+                    Text(L10n.format("settings.retention.count_option", language: lang, 250)).tag(250)
+                    Text(L10n.format("settings.retention.count_recommended", language: lang, 500)).tag(500)
+                    Text(L10n.format("settings.retention.count_option", language: lang, 1000)).tag(1000)
+                    Text(L10n.format("settings.retention.count_option", language: lang, 2000)).tag(2000)
+                }
+                .onChange(of: settings.maxHistoryCount) { _ in
+                    store.applyRetentionPolicyNow()
+                }
+
+                Picker(t("settings.retention.days"), selection: $settings.retentionDays) {
+                    Text(L10n.format("settings.retention.days_option", language: lang, 7)).tag(7)
+                    Text(L10n.format("settings.retention.days_option", language: lang, 14)).tag(14)
+                    Text(L10n.format("settings.retention.days_recommended", language: lang, 30)).tag(30)
+                    Text(L10n.format("settings.retention.days_option", language: lang, 90)).tag(90)
+                    Text(t("settings.retention.forever")).tag(0)
+                }
+                .onChange(of: settings.retentionDays) { _ in
+                    store.applyRetentionPolicyNow()
+                }
+            }
+
+            Section(t("settings.section.usage")) {
+                HStack {
+                    Text(t("settings.usage.total"))
+                    Spacer()
+                    Text(L10n.format("list.count", language: lang, store.totalItemCount))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                HStack {
+                    Text(t("settings.usage.images"))
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: store.diskUsageBytes, countStyle: .file))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+
+            Section(t("settings.section.cleanup")) {
+                HStack {
+                    Button(t("settings.cleanup.unpinned")) {
+                        store.clearHistory(keepPinned: true)
+                    }
+                    Spacer()
+                    Button(t("settings.cleanup.all"), role: .destructive) {
+                        viewModel.showClearAllConfirm = true
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog(t("settings.cleanup.confirm_title"), isPresented: $viewModel.showClearAllConfirm) {
+            Button(t("settings.cleanup.confirm_action"), role: .destructive) {
+                store.clearHistory(keepPinned: false)
+            }
+            Button(t("settings.cleanup.cancel"), role: .cancel) {}
+        }
+    }
+
+    // MARK: - Privacy
+
+    private var privacyTab: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield.fill")
+                    .foregroundStyle(.green)
+                    .font(.system(size: 16))
+                Text(t("settings.privacy.banner"))
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.green.opacity(0.08))
+            )
+
+            Text(t("settings.privacy.list_title"))
+                .font(.system(size: 12, weight: .semibold))
+
+            List {
+                ForEach(settings.ignoredBundleIDs, id: \.self) { bundleID in
+                    HStack {
+                        if let icon = AppIconCache.shared.icon(forBundleID: bundleID) {
+                            Image(nsImage: icon)
+                                .resizable()
+                                .frame(width: 18, height: 18)
+                        } else {
+                            Image(systemName: "app")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18)
+                        }
+                        Text(bundleID)
+                            .font(.system(size: 12, design: .monospaced))
+                        Spacer()
+                        Button {
+                            settings.removeIgnoredBundleID(bundleID)
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .frame(minHeight: 165)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+
+            HStack {
+                TextField(t("settings.privacy.placeholder"), text: $viewModel.newBundleID)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        addManualBundleID()
+                    }
+                Button(t("settings.privacy.add")) {
+                    addManualBundleID()
+                }
+                .disabled(viewModel.newBundleID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button(t("settings.privacy.choose_app")) {
+                    pickApplication()
+                }
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func addManualBundleID() {
+        settings.addIgnoredBundleID(viewModel.newBundleID)
+        viewModel.newBundleID = ""
+    }
+
+    private func pickApplication() {
+        let panel = NSOpenPanel()
+        panel.title = t("settings.privacy.choose_panel_title")
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        if panel.runModal() == .OK,
+           let url = panel.url,
+           let bundle = Bundle(url: url),
+           let bundleID = bundle.bundleIdentifier {
+            settings.addIgnoredBundleID(bundleID)
+        }
+    }
+}

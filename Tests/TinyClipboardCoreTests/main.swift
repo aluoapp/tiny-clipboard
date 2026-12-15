@@ -1,0 +1,530 @@
+import AppKit
+import Foundation
+import TinyClipboardCore
+
+private var passed = 0
+private var failed = 0
+
+private func check(
+    _ condition: @autoclosure () throws -> Bool,
+    _ message: String,
+    file: StaticString = #file,
+    line: UInt = #line
+) throws {
+    if !(try condition()) {
+        throw NSError(domain: "TinyClipboardCoreTests", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "\(file):\(line) — \(message)"
+        ])
+    }
+}
+
+private func runTest(_ name: String, _ body: () throws -> Void) {
+    let start = CFAbsoluteTimeGetCurrent()
+    do {
+        try body()
+        let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000
+        passed += 1
+        print(String(format: "  ✓ %@ (%.1f ms)", name, ms))
+    } catch {
+        failed += 1
+        fputs("  ✗ \(name): \(error.localizedDescription)\n", stderr)
+    }
+}
+
+private func makeTempDir() throws -> URL {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("TinyClipboardTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    return dir
+}
+
+print("Running TinyClipboardCore White-Box Test Suite...")
+
+// 1. Deduplication + Pinned preservation + exists()
+runTest("重复复制去重、exists() 检查与置顶收藏状态保留") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("test.sqlite"))
+    let hash = ContentHasher.sha256(string: "Hello Tiny Clipboard", prefix: "text")
+    let t1 = Date(timeIntervalSince1970: 1_000)
+    let t2 = Date(timeIntervalSince1970: 2_000)
+
+    try check(!(try db.exists(contentHash: hash)), "Hash should not exist before insert")
+
+    let item1 = ClipboardItem(
+        contentHash: hash,
+        type: .text,
+        textContent: "Hello Tiny Clipboard",
+        sourceApp: "Notes",
+        byteSize: 20,
+        createdAt: t1,
+        lastUsedAt: t1
+    )
+    let firstResult = try db.upsert(item1)
+    try check(!firstResult.wasDeduplicated, "First upsert should not be deduplicated")
+    try check(try db.exists(contentHash: hash), "Hash should exist after insert")
+
+    let pinned = try db.togglePin(id: item1.id)
+    try check(pinned, "Item should be pinned")
+
+    let item2 = ClipboardItem(
+        contentHash: hash,
+        type: .text,
+        textContent: "Hello Tiny Clipboard",
+        sourceApp: "Xcode",
+        byteSize: 20,
+        createdAt: t2,
+        lastUsedAt: t2
+    )
+    let secondResult = try db.upsert(item2)
+    try check(secondResult.wasDeduplicated, "Second upsert should be deduplicated")
+    try check(secondResult.item.id == item1.id, "ID should be preserved")
+    try check(secondResult.item.isPinned, "Pinned status should be preserved")
+
+    let all = try db.fetchItems()
+    try check(all.count == 1, "Expected 1 item, got \(all.count)")
+    try check(all.first?.lastUsedAt.timeIntervalSince1970 == 2_000, "lastUsedAt should be updated")
+    try check(all.first?.sourceApp == "Xcode", "sourceApp should update to latest app")
+}
+
+// 2. Chinese, Emoji, SQL wildcards (%, _, \) & injection-safety
+runTest("中文、Emoji 与 SQL 特殊字符 (%, _, \\, ') 安全检索") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("special.sqlite"))
+
+    let samples = [
+        ("100% 进度_完成 \\o/ 🚀", "Terminal"),
+        ("DROP TABLE clipboard_items; -- 'quoted'", "DataGrip"),
+        ("轻量级历史剪贴板设计方案", "Notion"),
+        ("https://github.com/apple/swift?tab=readme", "Safari")
+    ]
+
+    for (idx, (text, app)) in samples.enumerated() {
+        let isURL = ContentHasher.isWebURL(text)
+        let item = ClipboardItem(
+            contentHash: ContentHasher.sha256(string: text, prefix: "text"),
+            type: isURL ? .link : .text,
+            textContent: text,
+            sourceApp: app,
+            lastUsedAt: Date(timeIntervalSince1970: Double(100 + idx))
+        )
+        try db.upsert(item)
+    }
+
+    // % should match literal %, NOT every row!
+    let pctResults = try db.fetchItems(query: "100%")
+    try check(pctResults.count == 1, "Literal % search matched \(pctResults.count) rows instead of 1")
+
+    // _ should match literal _, NOT any single char!
+    let underscoreResults = try db.fetchItems(query: "进度_完成")
+    try check(underscoreResults.count == 1, "Literal _ search failed")
+
+    // Backslash + emoji
+    let emojiResults = try db.fetchItems(query: "\\o/ 🚀")
+    try check(emojiResults.count == 1, "Backslash + emoji search failed")
+
+    // SQL injection payload stored and queried safely
+    let sqlResults = try db.fetchItems(query: "DROP TABLE 'quoted'")
+    try check(sqlResults.count == 1, "SQL injection literal query failed")
+    try check((try db.totalCount()) == 4, "Table must remain intact with 4 rows")
+
+    // Multi-token AND across source_app + text
+    let multiResults = try db.fetchItems(query: "safari swift")
+    try check(multiResults.count == 1 && multiResults.first?.type == .link, "Multi-token query failed")
+}
+
+// 3. Sorting order (pinned DESC, lastUsedAt DESC) + touchItem + clearAll
+runTest("排序规则、touchItem 冒泡置顶与选择性清空") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("sort.sqlite"))
+    let a = ClipboardItem(contentHash: "a", type: .text, textContent: "A", lastUsedAt: Date(timeIntervalSince1970: 10))
+    let b = ClipboardItem(contentHash: "b", type: .text, textContent: "B", lastUsedAt: Date(timeIntervalSince1970: 20))
+    let c = ClipboardItem(contentHash: "c", type: .text, textContent: "C", lastUsedAt: Date(timeIntervalSince1970: 30))
+    try db.upsert(a)
+    try db.upsert(b)
+    try db.upsert(c)
+
+    // Pin oldest item A -> A should move to index 0
+    try db.togglePin(id: a.id)
+    var list = try db.fetchItems()
+    try check(list.map(\.textContent) == ["A", "C", "B"], "Pinned A must appear first: \(list.map { $0.textContent ?? "" })")
+
+    // Touch B with newer timestamp -> order becomes A (pinned), B (touched), C
+    try db.touchItem(id: b.id, at: Date(timeIntervalSince1970: 50))
+    list = try db.fetchItems()
+    try check(list.map(\.textContent) == ["A", "B", "C"], "Touched B should bubble above C")
+
+    // Filter pinned only
+    let pinnedOnly = try db.fetchItems(filter: .pinned)
+    try check(pinnedOnly.count == 1 && pinnedOnly.first?.id == a.id, "Pinned filter failed")
+
+    // Clear unpinned -> A remains
+    _ = try db.clearAll(keepPinned: true)
+    list = try db.fetchItems()
+    try check(list.count == 1 && list.first?.id == a.id, "keepPinned should preserve A")
+
+    // Clear all -> empty
+    _ = try db.clearAll(keepPinned: false)
+    try check((try db.totalCount()) == 0, "clearAll(keepPinned: false) should empty DB")
+}
+
+// 4. Pruning respects pinned items and returns orphaned media paths
+runTest("自动清理保留置顶收藏项并返回过期图片路径") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("prune.sqlite"))
+    let now = Date(timeIntervalSince1970: 10_000_000)
+
+    let oldPinned = ClipboardItem(
+        contentHash: ContentHasher.sha256(string: "keep-me", prefix: "text"),
+        type: .text,
+        textContent: "keep-me",
+        isPinned: true,
+        createdAt: now.addingTimeInterval(-60 * 86_400),
+        lastUsedAt: now.addingTimeInterval(-60 * 86_400)
+    )
+    try db.upsert(oldPinned)
+
+    let oldImage = ClipboardItem(
+        contentHash: ContentHasher.sha256(string: "old-img", prefix: "image"),
+        type: .image,
+        imagePath: "images/old.png",
+        thumbPath: "thumbs/old.jpg",
+        createdAt: now.addingTimeInterval(-45 * 86_400),
+        lastUsedAt: now.addingTimeInterval(-45 * 86_400)
+    )
+    try db.upsert(oldImage)
+
+    for i in 1...4 {
+        let recent = ClipboardItem(
+            contentHash: ContentHasher.sha256(string: "recent-\(i)", prefix: "text"),
+            type: .text,
+            textContent: "recent-\(i)",
+            createdAt: now.addingTimeInterval(Double(-i * 60)),
+            lastUsedAt: now.addingTimeInterval(Double(-i * 60))
+        )
+        try db.upsert(recent)
+    }
+
+    let removedMedia = try db.pruneExpired(maxCount: 2, retentionDays: 30, now: now)
+    try check(removedMedia.contains("images/old.png"), "Expected old image path in removedMedia")
+    try check(removedMedia.contains("thumbs/old.jpg"), "Expected old thumb path in removedMedia")
+
+    let remaining = try db.fetchItems()
+    try check(remaining.count == 3, "Expected 1 pinned + 2 recent, got \(remaining.count)")
+    try check(remaining.first?.textContent == "keep-me", "Pinned item should remain first")
+}
+
+// 5. 1,000-item stress test & search latency benchmark
+runTest("1000 条记录压力测试、检索延迟 (<30ms) 与批量裁剪") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("stress.sqlite"))
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+    for i in 0..<1000 {
+        let text = i == 777
+            ? "TinyClipboard 唯一针孔检索目标 #777 SwiftUI"
+            : "日志条目 #\(i) — 随机内容 payload_\(i) https://example.com/\(i)"
+        let item = ClipboardItem(
+            contentHash: ContentHasher.sha256(string: text, prefix: "text"),
+            type: .text,
+            textContent: text,
+            sourceApp: i % 2 == 0 ? "Xcode" : "Chrome",
+            byteSize: text.utf8.count,
+            isPinned: i < 5,
+            createdAt: base.addingTimeInterval(Double(i)),
+            lastUsedAt: base.addingTimeInterval(Double(i))
+        )
+        try db.upsert(item)
+    }
+
+    try check((try db.totalCount()) == 1000, "Expected 1000 items")
+
+    let searchStart = CFAbsoluteTimeGetCurrent()
+    let hits = try db.fetchItems(query: "针孔 SwiftUI", limit: 500)
+    let searchMs = (CFAbsoluteTimeGetCurrent() - searchStart) * 1000
+
+    try check(hits.count == 1, "Expected exactly 1 needle hit, got \(hits.count)")
+    try check(searchMs < 30.0, String(format: "Search took %.2f ms (expected < 30 ms)", searchMs))
+
+    _ = try db.pruneExpired(maxCount: 500, retentionDays: 0)
+    // 5 pinned + 500 unpinned = 505
+    let countAfterPrune = try db.totalCount()
+    try check(countAfterPrune == 505, "Expected 505 items after prune, got \(countAfterPrune)")
+}
+
+// 6. Concurrent multi-thread read/write safety
+runTest("多线程并发读写安全性测试") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("concurrent.sqlite"))
+    let group = DispatchGroup()
+    let errorLock = NSLock()
+    var firstError: Error?
+
+    for worker in 0..<4 {
+        group.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { group.leave() }
+            do {
+                for i in 0..<40 {
+                    let content = "worker-\(worker)-item-\(i)"
+                    let item = ClipboardItem(
+                        contentHash: ContentHasher.sha256(string: content, prefix: "text"),
+                        type: .text,
+                        textContent: content,
+                        sourceApp: "Worker\(worker)"
+                    )
+                    try db.upsert(item)
+                    if i % 5 == 0 {
+                        _ = try db.fetchItems(query: "worker-\(worker)")
+                    }
+                }
+            } catch {
+                errorLock.lock()
+                if firstError == nil { firstError = error }
+                errorLock.unlock()
+            }
+        }
+    }
+
+    group.wait()
+    if let firstError {
+        throw firstError
+    }
+    try check((try db.totalCount()) == 160, "Expected 160 concurrent items, got \((try? db.totalCount()) ?? -1)")
+}
+
+// 7. PrivacyFilter edge cases
+runTest("隐私过滤规则全覆盖（敏感标记、大小写黑名单、自身忽略）") {
+    let filter = PrivacyFilter()
+
+    for sensitive in PrivacyFilter.sensitivePasteboardTypes {
+        try check(filter.shouldIgnore(
+            pasteboardTypes: ["public.utf8-plain-text", sensitive],
+            sourceBundleID: "com.apple.Safari",
+            ignoredBundleIDs: []
+        ), "Sensitive type \(sensitive) must be ignored")
+    }
+
+    try check(filter.shouldIgnore(
+        pasteboardTypes: ["public.utf8-plain-text"],
+        sourceBundleID: "COM.1PASSWORD.1PASSWORD",
+        ignoredBundleIDs: AppSettings.defaultIgnoredBundleIDs
+    ), "Bundle ID match must be case-insensitive")
+
+    try check(filter.shouldIgnore(
+        pasteboardTypes: ["public.utf8-plain-text"],
+        sourceBundleID: "com.tinyclipboard.app",
+        ignoredBundleIDs: [],
+        selfBundleID: "com.tinyclipboard.app"
+    ), "Self bundle ID must be ignored")
+
+    try check(!filter.shouldIgnore(
+        pasteboardTypes: ["public.utf8-plain-text"],
+        sourceBundleID: nil,
+        ignoredBundleIDs: AppSettings.defaultIgnoredBundleIDs,
+        selfBundleID: "com.tinyclipboard.app"
+    ), "Nil source bundle with normal pasteboard types should NOT be ignored")
+}
+
+// 8. URL, Hex Color, and PreviewTitle helpers
+runTest("URL、6/8位色值、多行文本与多文件标题格式化") {
+    try check(ContentHasher.isWebURL("https://github.com/apple/swift"), "HTTPS URL should match")
+    try check(ContentHasher.isWebURL("http://localhost:3000/test?q=1"), "Localhost URL with query should match")
+    try check(!ContentHasher.isWebURL("hello https://example.com"), "Sentence with URL should not match")
+    try check(!ContentHasher.isWebURL("ftp://example.com/file"), "Non-HTTP scheme should not match")
+    try check(!ContentHasher.isWebURL("not a url"), "Plain text should not match")
+
+    let hex6 = ClipboardItem(contentHash: "h6", type: .text, textContent: "#FF5733")
+    let rgba6 = hex6.hexColorComponents
+    try check(rgba6 != nil && abs((rgba6?.red ?? 0) - 1.0) < 0.01 && rgba6?.alpha == 1.0, "6-char hex failed")
+
+    let hex8 = ClipboardItem(contentHash: "h8", type: .text, textContent: "#00FF0080")
+    let rgba8 = hex8.hexColorComponents
+    try check(rgba8 != nil && abs((rgba8?.green ?? 0) - 1.0) < 0.01 && abs((rgba8?.alpha ?? 0) - 0.502) < 0.02, "8-char hex failed")
+
+    let invalidHex = ClipboardItem(contentHash: "hi", type: .text, textContent: "#ZZZZZZ")
+    try check(invalidHex.hexColorComponents == nil, "Invalid hex must return nil")
+
+    let multiline = ClipboardItem(contentHash: "ml", type: .text, textContent: "\n  \n  第一行内容  \n  第二行内容  \n第三行")
+    try check(multiline.previewTitle == "第一行内容 第二行内容", "Multiline previewTitle unexpected: \(multiline.previewTitle)")
+
+    let multiFiles = ClipboardItem(
+        contentHash: "mf",
+        type: .file,
+        fileURLs: ["/tmp/alpha.txt", "/tmp/beta.png", "/tmp/gamma.pdf"]
+    )
+    try check(multiFiles.previewTitle == "alpha.txt 等 3 个文件", "Multi-file previewTitle unexpected: \(multiFiles.previewTitle)")
+}
+
+// 9. ImageStore large image downscaling + disk usage + cleanup + corrupt data handling
+runTest("大图缩略图自动等比缩放 (<=180px)、磁盘统计与清理") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let store = try ImageStore(baseDirectory: tempDir)
+
+    // Create 800x400 PNG
+    let rep = NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: 800,
+        pixelsHigh: 400,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    )!
+    let pngData = rep.representation(using: .png, properties: [:])!
+    let info = try store.saveImage(pngData: pngData)
+
+    try check(info.width == 800 && info.height == 400, "Expected 800x400 dimensions")
+    try check(info.thumbRelativePath != nil, "Thumbnail should be generated")
+
+    let thumbURL = store.url(forRelativePath: info.thumbRelativePath)!
+    let thumbImage = NSImage(contentsOf: thumbURL)
+    try check(thumbImage != nil, "Thumbnail must be loadable")
+    let maxSide = max(thumbImage!.size.width, thumbImage!.size.height)
+    try check(maxSide <= 180.5, "Thumbnail max dimension should be <= 180, got \(maxSide)")
+    try check(store.totalDiskUsageBytes() > 0, "Disk usage should be > 0")
+
+    store.deleteFiles(relativePaths: [info.imageRelativePath, info.thumbRelativePath ?? ""])
+    try check(store.totalDiskUsageBytes() == 0, "Disk usage after delete should be 0")
+}
+
+// 10. AppSettings persistence & HotkeyConfig formatting
+runTest("AppSettings UserDefaults 持久化与快捷键格式化") {
+    let suiteName = "com.tinyclipboard.tests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let s1 = AppSettings(defaults: defaults)
+    try check(s1.hotkey == .default, "Default hotkey should be Option+V")
+    try check(s1.hotkey.displayString == "⌥ V", "Default displayString should be '⌥ V', got '\(s1.hotkey.displayString)'")
+
+    s1.maxHistoryCount = 1000
+    s1.retentionDays = 14
+    s1.plainTextByDefault = true
+    s1.hotkey = HotkeyConfig(keyCode: 9, carbonModifiers: HotkeyConfig.cmdMask | HotkeyConfig.shiftMask)
+    s1.addIgnoredBundleID("com.test.SecretApp")
+    s1.addIgnoredBundleID("COM.TEST.SECRETAPP") // duplicate ignored
+
+    let s2 = AppSettings(defaults: defaults)
+    try check(s2.maxHistoryCount == 1000, "maxHistoryCount did not persist")
+    try check(s2.retentionDays == 14, "retentionDays did not persist")
+    try check(s2.plainTextByDefault == true, "plainTextByDefault did not persist")
+    try check(s2.hotkey.displayString == "⇧ ⌘ V", "Custom hotkey displayString unexpected: \(s2.hotkey.displayString)")
+    try check(s2.ignoredBundleIDs.filter { $0.lowercased() == "com.test.secretapp" }.count == 1, "Ignored bundle ID deduplication failed")
+
+    s2.removeIgnoredBundleID("com.test.secretapp")
+    try check(!s2.ignoredBundleIDs.contains { $0.lowercased() == "com.test.secretapp" }, "Remove ignored bundle ID failed")
+
+    s1.language = .ja
+    let s3 = AppSettings(defaults: defaults)
+    try check(s3.language == .ja, "Language preference did not persist")
+}
+
+// 11. 4-language Localization completeness & formatting
+runTest("四语言 (EN / 简中 / 繁中 / 日本語) 完整翻译与时间格式化校验") {
+    let sampleKeys = [
+        "search.placeholder", "list.pinned", "list.recent",
+        "settings.window_title", "settings.language.label",
+        "menu.open", "menu.quit", "toast.pinned", "footer.settings"
+    ]
+    let langs: [ResolvedLanguage] = [.en, .zhHans, .zhHant, .ja]
+    for lang in langs {
+        for key in sampleKeys {
+            let val = L10n.string(key, language: lang)
+            try check(val != key && !val.isEmpty, "Missing translation for \(key) in \(lang)")
+        }
+    }
+    try check(L10n.string("filter.pinned", language: .en) == "Pinned", "EN pinned label mismatch")
+    try check(L10n.string("filter.pinned", language: .zhHans) == "收藏", "zh-Hans pinned label mismatch")
+    try check(L10n.string("filter.pinned", language: .zhHant) == "收藏", "zh-Hant pinned label mismatch")
+    try check(L10n.string("filter.pinned", language: .ja) == "ピン留め", "JA pinned label mismatch")
+
+    let now = Date(timeIntervalSince1970: 100_000)
+    try check(L10n.relativeTime(from: now.addingTimeInterval(-10), now: now, language: .ja) == "たった今", "JA relative time failed")
+    try check(L10n.relativeTime(from: now.addingTimeInterval(-10), now: now, language: .en) == "Just now", "EN relative time failed")
+    try check(L10n.relativeTime(from: now.addingTimeInterval(-10), now: now, language: .zhHant) == "剛剛", "zh-Hant relative time failed")
+}
+
+// 12. FastSearchEngine fuzzy matching, match highlighting & 1,000-item speed benchmark vs SQLite
+runTest("FastSearchEngine 模糊匹配、高亮区间与 1000 条内存搜索提速基准") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let db = try DatabaseManager(databaseURL: tempDir.appendingPathComponent("bench.sqlite"))
+    let engine = FastSearchEngine()
+    var generated: [ClipboardItem] = []
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+    for i in 0..<1000 {
+        let text: String
+        if i == 100 {
+            text = "TinyClipboard Native SwiftUI App"
+        } else if i == 200 {
+            text = "https://github.com/apple/swift"
+        } else if i == 300 {
+            text = "日本語と繁體中文のクリップボード検索テスト"
+        } else {
+            text = "Background entry #\(i) sample log payload_\(i) value"
+        }
+        let item = ClipboardItem(
+            contentHash: ContentHasher.sha256(string: text, prefix: "text"),
+            type: ContentHasher.isWebURL(text) ? .link : .text,
+            textContent: text,
+            sourceApp: i == 100 ? "Xcode" : "Safari",
+            lastUsedAt: base.addingTimeInterval(Double(i))
+        )
+        try db.upsert(item)
+        generated.append(item)
+    }
+
+    let sorted = try db.fetchItems(limit: 1200)
+    engine.rebuild(with: sorted)
+
+    // Fuzzy subsequence test: "tcn" -> "TinyClipboard Native"
+    let fuzzyHits = engine.search(query: "tcn")
+    try check(fuzzyHits.contains { $0.textContent == "TinyClipboard Native SwiftUI App" }, "Fuzzy match 'tcn' failed")
+
+    // Japanese / Traditional Chinese exact substring test
+    let cjkHits = engine.search(query: "クリップボード")
+    try check(cjkHits.count == 1, "Japanese substring search failed")
+
+    // Highlight range test
+    let ranges = FastSearchEngine.matchRanges(in: "TinyClipboard Native SwiftUI", query: "clip swift")
+    try check(ranges.count == 2, "Expected 2 highlight ranges, got \(ranges.count)")
+
+    // Benchmark 20 repeated queries: SQLite vs FastSearchEngine
+    let sqlStart = CFAbsoluteTimeGetCurrent()
+    for _ in 0..<20 {
+        _ = try db.fetchItems(query: "TinyClipboard Native")
+    }
+    let sqlMs = (CFAbsoluteTimeGetCurrent() - sqlStart) * 1000 / 20.0
+
+    let ramStart = CFAbsoluteTimeGetCurrent()
+    for _ in 0..<20 {
+        _ = engine.search(query: "TinyClipboard Native")
+    }
+    let ramMs = (CFAbsoluteTimeGetCurrent() - ramStart) * 1000 / 20.0
+
+    let speedup = sqlMs / max(ramMs, 0.001)
+    print(String(format: "    ⚡ 1000-item search: SQLite=%.2f ms vs FastSearchEngine=%.3f ms (%.1fx faster!)", sqlMs, ramMs, speedup))
+    try check(ramMs < 3.0, String(format: "Expected FastSearchEngine < 3.0 ms, got %.3f ms", ramMs))
+}
+
+print("Result: \(passed) passed, \(failed) failed.")
+exit(failed == 0 ? 0 : 1)

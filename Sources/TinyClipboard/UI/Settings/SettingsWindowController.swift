@@ -1,0 +1,63 @@
+import AppKit
+import SwiftUI
+import TinyClipboardCore
+
+@MainActor
+public final class SettingsWindowController: NSObject, NSWindowDelegate {
+    private var window: NSWindow?
+    private var viewModel: SettingsViewModel?
+
+    public func updateTitle(for language: ResolvedLanguage) {
+        window?.title = L10n.string("settings.window_title", language: language)
+    }
+
+    public func show(
+        store: ClipboardStore,
+        settings: AppSettings,
+        onHotkeyChanged: @escaping (HotkeyConfig) -> Bool,
+        onHotkeyRecordingChanged: @escaping (Bool) -> Void,
+        onLaunchAtLoginChanged: @escaping (Bool) -> Void
+    ) {
+        if let window {
+            window.title = L10n.string("settings.window_title", language: settings.resolvedLanguage)
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let vm = SettingsViewModel()
+        self.viewModel = vm
+
+        let rootView = SettingsView(
+            store: store,
+            settings: settings,
+            viewModel: vm,
+            onHotkeyChanged: onHotkeyChanged,
+            onHotkeyRecordingChanged: onHotkeyRecordingChanged,
+            onLaunchAtLoginChanged: onLaunchAtLoginChanged
+        )
+        let hostingController = NSHostingController(rootView: rootView)
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 470),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = L10n.string("settings.window_title", language: settings.resolvedLanguage)
+        win.contentViewController = hostingController
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+
+        self.window = win
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        viewModel?.stopRecording()
+        viewModel = nil
+        window = nil
+    }
+}

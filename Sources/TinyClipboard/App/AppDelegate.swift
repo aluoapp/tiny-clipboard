@@ -1,0 +1,326 @@
+import AppKit
+import Combine
+import Foundation
+import TinyClipboardCore
+
+@MainActor
+public final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let activateNotificationName = Notification.Name("com.clipo.app.activate")
+    private static let settingsNotificationName = Notification.Name("com.clipo.app.openSettings")
+
+    private var statusItem: NSStatusItem?
+    private var openMenuItem: NSMenuItem?
+    private var pauseMenuItem: NSMenuItem?
+    private var settingsMenuItem: NSMenuItem?
+    private var clearMenuItem: NSMenuItem?
+    private var quitMenuItem: NSMenuItem?
+
+    private var settings: AppSettings!
+    private var database: DatabaseManager!
+    private var imageStore: ImageStore!
+    private var monitor: ClipboardMonitor!
+    private var pasteService: PasteService!
+    private var hotkeyManager: HotkeyManager!
+    private var launchAtLoginService: LaunchAtLoginService!
+    private var store: ClipboardStore!
+    private var panelController: PanelController!
+    private let settingsWindowController = SettingsWindowController()
+    private var cancellables: Set<AnyCancellable> = []
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        // Single-instance guard: if already running, ask the active instance to open its panel and exit.
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            if !others.isEmpty {
+                DistributedNotificationCenter.default().postNotificationName(
+                    Self.activateNotificationName,
+                    object: nil,
+                    userInfo: nil,
+                    deliverImmediately: true
+                )
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
+        NSApp.setActivationPolicy(.accessory)
+
+        guard setupCoreServices() else {
+            NSApp.terminate(nil)
+            return
+        }
+
+        setupPanel()
+        setupStatusBar()
+        setupHotkey()
+        observeSettings()
+        observeDistributedCommands()
+
+        monitor.start()
+        store.applyRetentionPolicyNow()
+    }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        DistributedNotificationCenter.default().removeObserver(self)
+        monitor?.stop()
+        hotkeyManager?.unregister()
+    }
+
+    // MARK: - Initialization
+
+    private func setupCoreServices() -> Bool {
+        do {
+            let appSupport = try FileManager.default.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+            let dataDir = appSupport.appendingPathComponent("Clipo", isDirectory: true)
+            let legacyDir = appSupport.appendingPathComponent("TinyClipboard", isDirectory: true)
+            if !FileManager.default.fileExists(atPath: dataDir.path),
+               FileManager.default.fileExists(atPath: legacyDir.path) {
+                try? FileManager.default.moveItem(at: legacyDir, to: dataDir)
+            }
+            let dbURL = dataDir.appendingPathComponent("history.sqlite")
+
+            self.settings = AppSettings()
+            self.database = try DatabaseManager(databaseURL: dbURL)
+            self.imageStore = try ImageStore(baseDirectory: dataDir)
+            self.pasteService = PasteService(imageStore: imageStore, settings: settings)
+            self.monitor = ClipboardMonitor(
+                database: database,
+                imageStore: imageStore,
+                settings: settings
+            )
+            self.hotkeyManager = HotkeyManager()
+            self.launchAtLoginService = LaunchAtLoginService()
+            self.store = ClipboardStore(
+                settings: settings,
+                database: database,
+                imageStore: imageStore,
+                pasteService: pasteService
+            )
+
+            settings.launchAtLogin = launchAtLoginService.isEnabled
+
+            monitor.onItemsChanged = { [weak self] in
+                self?.store.reloadFromDatabaseAsync(preserveSelection: true)
+            }
+
+            return true
+        } catch {
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = L10n.string("alert.init_failed", language: AppLanguage.resolvedSystemLanguage)
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+            return false
+        }
+    }
+
+    private func setupPanel() {
+        let rootView = ClipboardView(store: store)
+        let controller = PanelController(rootView: rootView)
+
+        controller.onShow = { [weak self] in
+            self?.store.prepareForShow()
+        }
+        controller.onKeyDown = { [weak self] event in
+            self?.store.handleKeyDown(event) ?? false
+        }
+
+        store.onHidePanel = { [weak controller] restoreApp in
+            controller?.hide(restorePreviousApp: restoreApp)
+        }
+        store.onOpenSettings = { [weak self] in
+            self?.openSettings()
+        }
+        store.onSelfPasteboardWrite = { [weak self] changeCount in
+            self?.monitor.markSelfWrite(changeCount: changeCount)
+        }
+        store.getPreviousApp = { [weak controller] in
+            controller?.previousApp
+        }
+
+        self.panelController = controller
+    }
+
+    private func makeStatusBarImage(paused: Bool) -> NSImage? {
+        if let url = Bundle.main.url(forResource: "MenuBarIcon@2x", withExtension: "png"),
+           let img = NSImage(contentsOf: url) {
+            img.size = NSSize(width: 24, height: 19)
+            img.isTemplate = true
+            return img
+        }
+        let symbol = paused ? "clipboard" : "doc.on.clipboard"
+        let fallback = NSImage(systemSymbolName: symbol, accessibilityDescription: "Clipo")
+        fallback?.isTemplate = true
+        return fallback
+    }
+
+    private func setupStatusBar() {
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = item.button {
+            button.image = makeStatusBarImage(paused: settings.isMonitoringPaused)
+            button.appearsDisabled = settings.isMonitoringPaused
+            button.toolTip = "Clipo (\(settings.hotkey.displayString))"
+        }
+
+        let menu = NSMenu()
+
+        let openItem = NSMenuItem(title: "", action: #selector(togglePanelAction), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
+        self.openMenuItem = openItem
+
+        let pauseItem = NSMenuItem(title: "", action: #selector(togglePauseAction), keyEquivalent: "")
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+        self.pauseMenuItem = pauseItem
+
+        menu.addItem(.separator())
+
+        let settingsItem = NSMenuItem(title: "", action: #selector(openSettingsAction), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+        self.settingsMenuItem = settingsItem
+
+        let clearItem = NSMenuItem(title: "", action: #selector(clearUnpinnedAction), keyEquivalent: "")
+        clearItem.target = self
+        menu.addItem(clearItem)
+        self.clearMenuItem = clearItem
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "", action: #selector(quitAction), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+        self.quitMenuItem = quitItem
+
+        item.menu = menu
+        self.statusItem = item
+        refreshLocalizedMenuTitles()
+    }
+
+    private func refreshLocalizedMenuTitles() {
+        let lang = settings.resolvedLanguage
+        openMenuItem?.title = L10n.format("menu.open", language: lang, settings.hotkey.displayString)
+        pauseMenuItem?.title = L10n.string(
+            settings.isMonitoringPaused ? "menu.resume" : "menu.pause",
+            language: lang
+        )
+        settingsMenuItem?.title = L10n.string("menu.settings", language: lang)
+        clearMenuItem?.title = L10n.string("menu.clear_unpinned", language: lang)
+        quitMenuItem?.title = L10n.string("menu.quit", language: lang)
+        statusItem?.button?.toolTip = "Clipo (\(settings.hotkey.displayString))"
+        settingsWindowController.updateTitle(for: lang)
+    }
+
+    private func setupHotkey() {
+        hotkeyManager.onTrigger = { [weak self] in
+            self?.panelController.toggle()
+        }
+        _ = hotkeyManager.register(settings.hotkey)
+    }
+
+    private func observeSettings() {
+        settings.$isMonitoringPaused
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] paused in
+                guard let self else { return }
+                self.refreshLocalizedMenuTitles()
+                if let button = self.statusItem?.button {
+                    button.image = self.makeStatusBarImage(paused: paused)
+                    button.appearsDisabled = paused
+                }
+            }
+            .store(in: &cancellables)
+
+        settings.$hotkey
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshLocalizedMenuTitles()
+            }
+            .store(in: &cancellables)
+
+        settings.$language
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshLocalizedMenuTitles()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func observeDistributedCommands() {
+        let center = DistributedNotificationCenter.default()
+        center.addObserver(
+            self,
+            selector: #selector(handleExternalActivate),
+            name: Self.activateNotificationName,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(handleExternalOpenSettings),
+            name: Self.settingsNotificationName,
+            object: nil
+        )
+    }
+
+    @objc private func handleExternalActivate() {
+        Task { @MainActor [weak self] in
+            self?.panelController.show()
+        }
+    }
+
+    @objc private func handleExternalOpenSettings() {
+        Task { @MainActor [weak self] in
+            self?.openSettings()
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc private func togglePanelAction() {
+        panelController.toggle()
+    }
+
+    @objc private func togglePauseAction() {
+        settings.isMonitoringPaused.toggle()
+    }
+
+    @objc private func openSettingsAction() {
+        openSettings()
+    }
+
+    @objc private func clearUnpinnedAction() {
+        store.clearHistory(keepPinned: true)
+    }
+
+    @objc private func quitAction() {
+        NSApp.terminate(nil)
+    }
+
+    private func openSettings() {
+        settingsWindowController.show(
+            store: store,
+            settings: settings,
+            onHotkeyChanged: { [weak self] newConfig in
+                self?.hotkeyManager.register(newConfig) ?? false
+            },
+            onHotkeyRecordingChanged: { [weak self] isRecording in
+                guard let self else { return }
+                if isRecording {
+                    self.hotkeyManager.unregister()
+                } else {
+                    _ = self.hotkeyManager.register(self.settings.hotkey)
+                }
+            },
+            onLaunchAtLoginChanged: { [weak self] enabled in
+                self?.launchAtLoginService.setEnabled(enabled)
+            }
+        )
+    }
+}
