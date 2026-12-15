@@ -9,11 +9,31 @@ public enum PasteOutcome: Sendable {
     case copiedFallbackNeedsAccessibility
 }
 
+/// Lazy pasteboard data provider so legacy AppKit apps requesting TIFF still receive it on demand
+/// without blocking the main thread or Mach IPC with 4-20 MB uncompressed TIFF blobs upfront.
+private final class ImagePasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
+    private let pngData: Data
+
+    init(pngData: Data) {
+        self.pngData = pngData
+        super.init()
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        if type == .tiff,
+           let image = NSImage(data: pngData),
+           let tiff = image.tiffRepresentation {
+            item.setData(tiff, forType: .tiff)
+        }
+    }
+}
+
 @MainActor
 public final class PasteService {
     private let pasteboard: NSPasteboard
     private let imageStore: ImageStore
     private let settings: AppSettings
+    private var activeImageDataProvider: ImagePasteboardDataProvider?
 
     public init(
         pasteboard: NSPasteboard = .general,
@@ -49,6 +69,7 @@ public final class PasteService {
 
     /// Copies an arbitrary auxiliary string (e.g., RGB color or file path) without triggering self-capture.
     public func copyAuxiliaryString(_ text: String, onSelfWrite: ((Int) -> Void)? = nil) {
+        activeImageDataProvider = nil
         pasteboard.clearContents()
         if pasteboard.setString(text, forType: .string) {
             onSelfWrite?(pasteboard.changeCount)
@@ -62,6 +83,7 @@ public final class PasteService {
         plainTextOnly: Bool = false,
         onSelfWrite: ((Int) -> Void)? = nil
     ) -> Bool {
+        activeImageDataProvider = nil
         pasteboard.clearContents()
 
         var success = false
@@ -80,10 +102,14 @@ public final class PasteService {
             } else if let url = imageStore.url(forRelativePath: item.imagePath),
                       let pngData = try? Data(contentsOf: url) {
                 let pbItem = NSPasteboardItem()
+                // 1. Eager compressed PNG (highest priority for Chrome / Electron / WeChat / Slack / Notion)
                 pbItem.setData(pngData, forType: .png)
-                if let image = NSImage(data: pngData), let tiff = image.tiffRepresentation {
-                    pbItem.setData(tiff, forType: .tiff)
-                }
+                // 2. File URL pointing to the cached PNG (matches Raycast; enables apps that paste image files)
+                pbItem.setString(url.absoluteString, forType: .fileURL)
+                // 3. Lazy TIFF on demand for legacy AppKit apps without upfront 4-20 MB IPC stall
+                let provider = ImagePasteboardDataProvider(pngData: pngData)
+                pbItem.setDataProvider(provider, forTypes: [.tiff])
+                activeImageDataProvider = provider
                 success = pasteboard.writeObjects([pbItem])
             }
 
@@ -153,7 +179,9 @@ public final class PasteService {
             targetApp.activate(options: [])
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        // Give large image payloads slightly more time to settle in pboard IPC before dispatching Cmd+V
+        let delay: TimeInterval = (item.type == .image) ? 0.09 : 0.05
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             Self.postCommandV()
         }
 

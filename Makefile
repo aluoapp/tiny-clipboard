@@ -19,6 +19,7 @@ run: build
 install: build
 	@pkill -x TinyClipboard 2>/dev/null || true
 	@pkill -x Clipo 2>/dev/null || true
+	@sleep 0.5
 	@rm -rf /Applications/TinyClipboard.app /Applications/Clipo.app
 	@cp -R dist/direct/Clipo.app /Applications/Clipo.app
 	@touch /Applications/Clipo.app
