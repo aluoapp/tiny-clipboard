@@ -120,7 +120,18 @@ Clipo 只專注把**剪貼簿歷史**做到極致：靜默常駐選單列、閒�
 
 ---
 
-## 本機建置與安裝
+## 下載與安裝
+
+### 直接下載安裝檔（推薦）
+
+前往 [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest) 下載最新的 **`Clipo-v*-arm64.dmg`**（或 `.zip`），開啟後將 **Clipo.app** 拖入 **Applications** 即可使用。
+
+> **首次開啟提示**：開源版本採用臨時簽章，若 macOS 提示無法驗證開發者，請右鍵點擊 `Clipo.app → 打開`，或在終端機執行一次：
+> ```bash
+> xattr -cr /Applications/Clipo.app
+> ```
+
+### 從原始碼本機建置
 
 需 **macOS 13+** 與 Xcode Command Line Tools（Swift 5.9+，無需安裝完整 Xcode）。
 

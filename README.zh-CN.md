@@ -120,7 +120,18 @@ Clipo 只专注做好**历史剪贴板**这一件事：常驻菜单栏、空闲 
 
 ---
 
-## 本地构建与安装
+## 下载与安装
+
+### 直接下载安装包（推荐）
+
+前往 [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest) 下载最新的 **`Clipo-v*-arm64.dmg`**（或 `.zip`），双击打开后将 **Clipo.app** 拖入 **Applications（应用程序）** 即可使用。
+
+> **首次打开提示**：开源版本未购买 Apple Developer 公证签名，首次打开如 macOS 提示“无法验证开发者”，请右键点击 `Clipo.app → 打开`，或在终端执行一次：
+> ```bash
+> xattr -cr /Applications/Clipo.app
+> ```
+
+### 从源码本地构建
 
 仅需 **macOS 13+** 与 Xcode Command Line Tools（Swift 5.9+，无需安装完整 Xcode）。
 

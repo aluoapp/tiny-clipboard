@@ -1,0 +1,77 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.3.0)"
+        required: true
+        default: "v1.3.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift toolchain
+        run: swift --version
+
+      - name: Run unit tests & performance benchmarks
+        run: swift run -c release TinyClipboardCoreTests
+
+      - name: Build Clipo.app & package DMG / ZIP
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
+          fi
+          VERSION="${TAG#v}"
+          echo "RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          chmod +x scripts/bundle.sh scripts/package-dmg.sh
+          ./scripts/bundle.sh direct release
+          ./scripts/package-dmg.sh "$VERSION"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat <<'EOF' > release-notes.md
+          ## Clipo (${RELEASE_TAG})
+
+          Ultra-lightweight native macOS clipboard history manager built in pure Swift (`~3 MB` app bundle, `0` external dependencies, `6 µs` SIMD search, `0.0%` idle CPU).
+
+          ### Install
+          1. Download **`Clipo-v${RELEASE_VERSION}-arm64.dmg`** (or `.zip`), open it, and drag **Clipo.app** into **Applications**.
+          2. First launch (ad-hoc signed open-source build): if macOS Gatekeeper warns about an unidentified developer, right-click **Clipo.app → Open**, or run once in Terminal:
+             ```bash
+             xattr -cr /Applications/Clipo.app
+             ```
+          3. Press **`⌥ + V`** to open Clipo. To enable direct auto-paste on Enter, grant Accessibility permission once in **System Settings → Privacy & Security → Accessibility → Clipo**.
+
+          ### 中文安装说明
+          1. 下载 **`Clipo-v${RELEASE_VERSION}-arm64.dmg`**，双击打开后将 **Clipo.app** 拖入 **Applications（应用程序）**。
+          2. 开源免费版本为本地签名，首次打开如遇 macOS 提示“无法验证开发者”，右键点击 **Clipo.app → 打开**，或在终端执行一次 `xattr -cr /Applications/Clipo.app` 即可。
+          3. 默认按 **`⌥ + V`** 呼出；在 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 **Clipo** 即可开启回车自动粘贴。
+          EOF
+
+          # Expand version placeholders
+          sed -i '' "s/\${RELEASE_TAG}/${RELEASE_TAG}/g; s/\${RELEASE_VERSION}/${RELEASE_VERSION}/g" release-notes.md
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/release/* --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/release/* \
+              --title "Clipo ${RELEASE_TAG}" \
+              --notes-file release-notes.md
+          fi

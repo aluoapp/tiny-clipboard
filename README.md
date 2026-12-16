@@ -121,7 +121,18 @@ Measured on Apple Silicon (`Release` build, 1,000 clipboard entries):
 
 ---
 
-## Build & Install
+## Download & Install
+
+### Prebuilt Binary (Recommended)
+
+Download the latest **`Clipo-v*-arm64.dmg`** (or `.zip`) from [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest), open the DMG, and drag **Clipo.app** into **Applications**.
+
+> **First launch note**: Because open-source releases use ad-hoc signing (not notarized with a paid Apple Developer ID), if macOS Gatekeeper blocks the first launch, right-click `Clipo.app → Open`, or run once:
+> ```bash
+> xattr -cr /Applications/Clipo.app
+> ```
+
+### Build from Source
 
 Requires **macOS 13+** and Xcode Command Line Tools (`swift` 5.9+; full Xcode is not required).
 

@@ -1,4 +1,4 @@
-.PHONY: build build-debug build-appstore run install test clean
+.PHONY: build build-debug build-appstore release-assets run install test clean
 
 build:
 	@chmod +x scripts/bundle.sh
@@ -11,6 +11,10 @@ build-debug:
 build-appstore:
 	@chmod +x scripts/bundle.sh
 	@./scripts/bundle.sh appstore release
+
+release-assets: build
+	@chmod +x scripts/package-dmg.sh
+	@./scripts/package-dmg.sh
 
 run: build
 	@pkill -x Clipo 2>/dev/null || true

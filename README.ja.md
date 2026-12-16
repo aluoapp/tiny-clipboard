@@ -120,7 +120,18 @@ Apple Silicon（`Release` ビルド・履歴 1,000 件で計測）：
 
 ---
 
-## ビルドとインストール
+## ダウンロードとインストール
+
+### ビルド済みパッケージ（推奨）
+
+[**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest) から最新の **`Clipo-v*-arm64.dmg`**（または `.zip`）をダウンロードし、**Clipo.app** を **Applications** フォルダへドラッグしてください。
+
+> **初回起動時の注意**：オープンソース版はアドホック署名のため、初回起動時に Gatekeeper の警告が表示された場合は右クリックで「開く」を選択するか、ターミナルで 1 度だけ以下を実行してください：
+> ```bash
+> xattr -cr /Applications/Clipo.app
+> ```
+
+### ソースからビルド
 
 **macOS 13+** と Xcode Command Line Tools（Swift 5.9+）のみでビルド可能です（フル版 Xcode 不要）。
 
