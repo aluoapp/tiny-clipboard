@@ -214,8 +214,8 @@ public final class PasteService {
             targetApp.activate(options: [])
         }
 
-        // Give large image payloads slightly more time to settle in pboard IPC before dispatching Cmd+V
-        let delay: TimeInterval = (item.type == .image) ? 0.09 : 0.05
+        // Fast IPC settle window: 35ms for text, 65ms for images (lazy TIFF eliminates upfront stall)
+        let delay: TimeInterval = (item.type == .image) ? 0.065 : 0.035
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             Self.postCommandV()
         }

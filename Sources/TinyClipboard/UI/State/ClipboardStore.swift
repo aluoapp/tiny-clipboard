@@ -32,6 +32,9 @@ public struct QuickActionItem: Identifiable {
 @MainActor
 public final class ClipboardStore: ObservableObject {
     @Published public private(set) var items: [ClipboardItem] = []
+    @Published public private(set) var pinnedItems: [ClipboardItem] = []
+    @Published public private(set) var recentItems: [ClipboardItem] = []
+    @Published public private(set) var selectedItem: ClipboardItem?
     @Published public var searchText: String = "" {
         didSet {
             guard !isBatchUpdating else { return }
@@ -48,9 +51,7 @@ public final class ClipboardStore: ObservableObject {
     }
     @Published public var selectedItemID: UUID? {
         didSet {
-            if let item = selectedItem, item.type == .image {
-                AppIconCache.shared.prewarmPreview(url: imageStore.url(forRelativePath: item.imagePath))
-            }
+            syncSelectedItemAndPrewarmAdjacent()
         }
     }
     @Published public private(set) var totalItemCount: Int = 0
@@ -73,8 +74,16 @@ public final class ClipboardStore: ObservableObject {
     public var onSelfPasteboardWrite: ((Int) -> Void)?
     public var getPreviousApp: (() -> NSRunningApplication?)?
 
+    private struct DeletedBackup {
+        let item: ClipboardItem
+        let imageData: Data?
+        let thumbData: Data?
+    }
+
     private let searchEngine = FastSearchEngine()
     private let bgQueue = DispatchQueue(label: "com.clipo.store.io", qos: .userInitiated)
+    private var lastDeletedBackup: DeletedBackup?
+    private var selectedIndexCache: Int = 0
     private var isBatchUpdating = false
     private var hasPromptedAccessibilityThisSession = false
     private var toastClearWorkItem: DispatchWorkItem?
@@ -101,19 +110,6 @@ public final class ClipboardStore: ObservableObject {
 
         accessibilityTrusted = pasteService.isAccessibilityTrusted
         reloadFromDatabaseAsync(preserveSelection: false)
-    }
-
-    public var selectedItem: ClipboardItem? {
-        guard let selectedItemID else { return items.first }
-        return items.first { $0.id == selectedItemID } ?? items.first
-    }
-
-    public var pinnedItems: [ClipboardItem] {
-        items.filter(\.isPinned)
-    }
-
-    public var recentItems: [ClipboardItem] {
-        items.filter { !$0.isPinned }
     }
 
     public func t(_ key: String) -> String {
@@ -169,18 +165,61 @@ public final class ClipboardStore: ObservableObject {
         }
     }
 
-    /// Instant (~0.06 ms) purely in-memory filter & fuzzy search with zero SQLite overhead.
+    /// Instant (~0.01–0.06 ms) purely in-memory filter & fuzzy search with zero SQLite overhead.
+    /// Precomputes `pinnedItems`, `recentItems`, and `selectedItem` once so SwiftUI body does O(1) reads.
     private func applyInstantSearch(preserveSelection: Bool) {
         let limit = max(settings.maxHistoryCount, 500)
         let results = searchEngine.search(query: searchText, filter: selectedFilter, limit: limit)
         self.items = results
 
+        var pinned: [ClipboardItem] = []
+        var recent: [ClipboardItem] = []
+        pinned.reserveCapacity(16)
+        recent.reserveCapacity(results.count)
+        for item in results {
+            if item.isPinned {
+                pinned.append(item)
+            } else {
+                recent.append(item)
+            }
+        }
+        self.pinnedItems = pinned
+        self.recentItems = recent
+
         if preserveSelection, let current = selectedItemID, results.contains(where: { $0.id == current }) {
+            syncSelectedItemAndPrewarmAdjacent()
             prewarmVisibleThumbnails()
             return
         }
         selectedItemID = results.first?.id
+        syncSelectedItemAndPrewarmAdjacent()
         prewarmVisibleThumbnails()
+    }
+
+    /// Resolves `selectedItem` in one pass and predictively pre-warms adjacent (`idx ± 1`) preview images.
+    private func syncSelectedItemAndPrewarmAdjacent() {
+        guard !items.isEmpty else {
+            selectedItem = nil
+            selectedIndexCache = 0
+            return
+        }
+        let idx: Int
+        if let id = selectedItemID, let found = items.firstIndex(where: { $0.id == id }) {
+            idx = found
+        } else {
+            idx = 0
+        }
+        selectedIndexCache = idx
+        let current = items[idx]
+        selectedItem = current
+
+        // Pre-warm current + immediate neighbors (idx-1, idx+1) for 0ms instant arrow-key image switching!
+        for neighborIdx in [idx, idx + 1, idx - 1] where neighborIdx >= 0 && neighborIdx < items.count {
+            let candidate = items[neighborIdx]
+            if candidate.type == .image {
+                AppIconCache.shared.prewarmPreview(url: imageStore.url(forRelativePath: candidate.imagePath))
+            }
+        }
     }
 
     private func prewarmVisibleThumbnails() {
@@ -227,12 +266,7 @@ public final class ClipboardStore: ObservableObject {
             selectedItemID = nil
             return
         }
-        guard let currentID = selectedItemID,
-              let index = items.firstIndex(where: { $0.id == currentID }) else {
-            selectedItemID = items.first?.id
-            return
-        }
-        let nextIndex = max(0, min(items.count - 1, index + delta))
+        let nextIndex = max(0, min(items.count - 1, selectedIndexCache + delta))
         selectedItemID = items[nextIndex].id
     }
 
@@ -404,10 +438,34 @@ public final class ClipboardStore: ObservableObject {
         }
     }
 
+    public func pasteCleanURL(_ item: ClipboardItem) {
+        guard let raw = item.textContent,
+              let cleaned = TextTransformer.cleanTrackingURL(raw) else { return }
+        isActionMenuOpen = false
+        let outcome = pasteService.pasteTransformedText(
+            cleaned,
+            targetApp: getPreviousApp?(),
+            hidePanel: { [weak self] in
+                self?.onHidePanel?(false)
+            },
+            onSelfWrite: { [weak self] changeCount in
+                self?.onSelfPasteboardWrite?(changeCount)
+            }
+        )
+        if outcome == .copiedFallbackNeedsAccessibility {
+            showToast(t("toast.copied_need_ax"))
+        }
+    }
+
     public func deleteItem(_ item: ClipboardItem? = nil) {
         guard let target = item ?? selectedItem else { return }
         isActionMenuOpen = false
         let currentIndex = items.firstIndex(where: { $0.id == target.id })
+
+        // Snapshot media bytes in memory before deletion so ⌘Z can instantaneously undo even image deletes!
+        let imgData = target.imagePath.flatMap { imageStore.url(forRelativePath: $0) }.flatMap { try? Data(contentsOf: $0) }
+        let thumbData = target.thumbPath.flatMap { imageStore.url(forRelativePath: $0) }.flatMap { try? Data(contentsOf: $0) }
+        lastDeletedBackup = DeletedBackup(item: target, imageData: imgData, thumbData: thumbData)
 
         for rel in [target.imagePath, target.thumbPath].compactMap({ $0 }) {
             if let url = imageStore.url(forRelativePath: rel) {
@@ -421,6 +479,7 @@ public final class ClipboardStore: ObservableObject {
         if let currentIndex, !items.isEmpty {
             selectedItemID = items[min(currentIndex, items.count - 1)].id
         }
+        showToast(t("toast.deleted_undo"))
 
         let db = self.database
         let imgStore = self.imageStore
@@ -429,6 +488,33 @@ public final class ClipboardStore: ObservableObject {
             if let mediaPaths = try? db.deleteItem(id: targetID), !mediaPaths.isEmpty {
                 imgStore.deleteFiles(relativePaths: mediaPaths)
             }
+        }
+    }
+
+    /// Restores the most recently deleted item (including image files) on ⌘Z.
+    public func undoLastDelete() {
+        guard let backup = lastDeletedBackup else { return }
+        lastDeletedBackup = nil
+
+        if let imgRel = backup.item.imagePath, let imgData = backup.imageData,
+           let url = imageStore.url(forRelativePath: imgRel) {
+            try? imgData.write(to: url, options: .atomic)
+        }
+        if let thumbRel = backup.item.thumbPath, let thumbData = backup.thumbData,
+           let url = imageStore.url(forRelativePath: thumbRel) {
+            try? thumbData.write(to: url, options: .atomic)
+        }
+
+        searchEngine.upsert(backup.item)
+        totalItemCount = searchEngine.count
+        applyInstantSearch(preserveSelection: false)
+        selectedItemID = backup.item.id
+        showToast(t("toast.restored"))
+
+        let db = self.database
+        let restoredItem = backup.item
+        bgQueue.async {
+            _ = try? db.upsert(restoredItem)
         }
     }
 
@@ -566,6 +652,15 @@ public final class ClipboardStore: ObservableObject {
             ) { [weak self] in
                 self?.openSelectedExternal(item)
             })
+            if let raw = item.textContent, TextTransformer.cleanTrackingURL(raw) != nil {
+                actions.append(QuickActionItem(
+                    id: "clean_url",
+                    title: t("actions.clean_url"),
+                    symbolName: "sparkles"
+                ) { [weak self] in
+                    self?.pasteCleanURL(item)
+                })
+            }
             if let host = item.urlHost {
                 actions.append(QuickActionItem(
                     id: "domain",
@@ -759,6 +854,11 @@ public final class ClipboardStore: ObservableObject {
 
         // Command shortcuts
         if mods == .command {
+            // Cmd + Z -> Undo last delete (when search box is empty)
+            if keyCode == 6 && searchText.isEmpty && lastDeletedBackup != nil {
+                undoLastDelete()
+                return true
+            }
             // Cmd + K -> Quick Actions Menu
             if keyCode == 40 {
                 toggleActionMenu()

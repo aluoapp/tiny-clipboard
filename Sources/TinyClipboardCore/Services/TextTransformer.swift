@@ -58,4 +58,33 @@ public enum TextTransformer {
             return result
         }
     }
+
+    private static let trackingQueryParams: Set<String> = [
+        "fbclid", "gclid", "dclid", "msclkid", "yclid", "mc_cid", "mc_eid",
+        "igshid", "spm", "vd_source", "share_source", "share_medium", "share_plat",
+        "share_session_id", "share_from", "from_spmid", "spm_id_from", "buvid",
+        "is_story_h5", "mid", "p", "refer", "ref", "ref_src", "ref_url",
+        "si", "feature", "s", "t", "_hsenc", "_hsmi", "trk", "scid"
+    ]
+
+    /// Strips common tracking query parameters (utm_*, fbclid, spm, vd_source, etc.).
+    /// Returns nil if the URL has no tracking parameters to remove.
+    public static func cleanTrackingURL(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              let queryItems = components.queryItems,
+              !queryItems.isEmpty else {
+            return nil
+        }
+
+        let filtered = queryItems.filter { item in
+            let lower = item.name.lowercased()
+            if lower.hasPrefix("utm_") { return false }
+            return !trackingQueryParams.contains(lower)
+        }
+
+        guard filtered.count < queryItems.count else { return nil }
+        components.queryItems = filtered.isEmpty ? nil : filtered
+        return components.url?.absoluteString
+    }
 }

@@ -1,8 +1,12 @@
+import Darwin
 import Foundation
 
-/// Ultra-fast in-memory search & fuzzy-ranking engine powered by contiguous UTF-8 byte scanning
-/// and O(1)/O(N) incremental updates (no full rebuilds on copy, pin, touch, or delete).
-/// Supports `@app` prefix filtering (e.g., `@chrome swift`) and ASCII shorthand fuzzy matching.
+/// Ultra-fast in-memory search & fuzzy-ranking engine powered by:
+/// - ARM64 SIMD-vectorized `memchr` UTF-8 byte scanning
+/// - Incremental query narrowing (typing "s" -> "sw" -> "swi" scans only prior matches)
+/// - Zero-dependency macOS CoreFoundation Chinese Pinyin full + initials indexing (e.g. "jtb" -> "剪贴板")
+/// - O(1) incremental upsert / pin / touch / remove without full rebuilds
+/// - `@app` surgical source-app filtering
 public final class FastSearchEngine {
     private struct Entry {
         var item: ClipboardItem
@@ -10,9 +14,18 @@ public final class FastSearchEngine {
         let textBytes: [UInt8]
         let sourceBytes: [UInt8]
         let filesBytes: [UInt8]
+        let pinyinFullBytes: [UInt8]
+        let pinyinInitialsBytes: [UInt8]
     }
 
     private var entries: [Entry] = []
+
+    // Incremental query narrowing cache
+    private var mutationGeneration: UInt64 = 0
+    private var lastCacheGeneration: UInt64 = 0
+    private var lastFilter: ClipboardFilter = .all
+    private var lastQueryLower: String = ""
+    private var lastMatchedIndices: [Int] = []
 
     public init() {}
 
@@ -29,6 +42,7 @@ public final class FastSearchEngine {
         for item in items {
             entries.append(makeEntry(for: item))
         }
+        invalidateQueryCache()
     }
 
     /// Incrementally inserts or updates a single item without re-encoding all other items.
@@ -47,6 +61,7 @@ public final class FastSearchEngine {
                 return unpinnedSeen > maxUnpinned
             }
         }
+        invalidateQueryCache()
     }
 
     /// Incrementally toggles pin state and repositions the single affected item.
@@ -55,6 +70,7 @@ public final class FastSearchEngine {
         var entry = entries.remove(at: idx)
         entry.item.isPinned = isPinned
         insertSorted(entry)
+        invalidateQueryCache()
     }
 
     /// Incrementally updates `lastUsedAt` and bubbles the item up within its pin group.
@@ -63,11 +79,13 @@ public final class FastSearchEngine {
         var entry = entries.remove(at: idx)
         entry.item.lastUsedAt = date
         insertSorted(entry)
+        invalidateQueryCache()
     }
 
-    /// Incrementally removes one item in O(N) pointer shift with zero re-encoding.
+    /// Incrementally removes one item with zero re-encoding.
     public func remove(id: UUID) {
         entries.removeAll { $0.item.id == id }
+        invalidateQueryCache()
     }
 
     /// Incrementally clears unpinned or all entries.
@@ -77,6 +95,7 @@ public final class FastSearchEngine {
         } else {
             entries.removeAll(keepingCapacity: true)
         }
+        invalidateQueryCache()
     }
 
     public func search(
@@ -108,88 +127,123 @@ public final class FastSearchEngine {
             return out
         }
 
-        // Parse tokens; `@app` targets sourceApp specifically
+        let queryLower = trimmed.lowercased()
+
         struct ParsedToken {
             let bytes: [UInt8]
             let sourceOnly: Bool
+            let isASCII: Bool
         }
 
-        let tokens: [ParsedToken] = trimmed
-            .lowercased()
+        let tokens: [ParsedToken] = queryLower
             .split(whereSeparator: { $0.isWhitespace })
             .compactMap { rawSub in
                 if rawSub.hasPrefix("@") {
                     let stripped = rawSub.dropFirst()
                     guard !stripped.isEmpty else { return nil }
-                    return ParsedToken(bytes: Array(stripped.utf8), sourceOnly: true)
+                    let bytes = Array(stripped.utf8)
+                    return ParsedToken(bytes: bytes, sourceOnly: true, isASCII: Self.isPureASCII(bytes))
                 }
-                return ParsedToken(bytes: Array(rawSub.utf8), sourceOnly: false)
+                let bytes = Array(rawSub.utf8)
+                return ParsedToken(bytes: bytes, sourceOnly: false, isASCII: Self.isPureASCII(bytes))
             }
 
         guard !tokens.isEmpty else {
             return search(query: "", filter: filter, limit: limit)
         }
 
-        var scored: [(item: ClipboardItem, score: Int)] = []
-        scored.reserveCapacity(64)
+        // Incremental narrowing: if user extended the previous query on the same filter & generation,
+        // scan only previously matched candidate indices (often 5-20 items instead of 1,000!).
+        let canNarrow = (lastCacheGeneration == mutationGeneration)
+            && (lastFilter == filter)
+            && !lastQueryLower.isEmpty
+            && queryLower.hasPrefix(lastQueryLower)
+            && !queryLower.contains("@") // `@` token boundaries can change meaning while typing
 
-        for entry in entries {
-            guard matchesFilter(entry.item, filter: filter) else { continue }
+        var scored: [(index: Int, item: ClipboardItem, score: Int)] = []
+        scored.reserveCapacity(canNarrow ? max(8, lastMatchedIndices.count) : 64)
+
+        let evaluateIndex: (Int) -> Void = { idx in
+            let entry = self.entries[idx]
+            guard self.matchesFilter(entry.item, filter: filter) else { return }
             var totalScore = 0
-            var matchedAll = true
 
             for token in tokens {
                 var tokenScore = 0
                 if token.sourceOnly {
-                    if hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
+                    if Self.hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
                         tokenScore = 90
-                    } else if containsBytes(entry.sourceBytes, needle: token.bytes) {
+                    } else if Self.containsBytesSIMD(entry.sourceBytes, needle: token.bytes) {
                         tokenScore = 65
-                    } else if token.bytes.count >= 2 && token.bytes.count <= 16 && isPureASCII(token.bytes),
-                              let fuzzyApp = fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
+                    } else if token.isASCII && token.bytes.count >= 2 && token.bytes.count <= 16,
+                              let fuzzyApp = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
                         tokenScore = fuzzyApp
                     }
                 } else {
-                    if hasPrefixBytes(entry.titleBytes, prefix: token.bytes) {
+                    if Self.hasPrefixBytes(entry.titleBytes, prefix: token.bytes) {
                         tokenScore = 100
-                    } else if containsBytes(entry.titleBytes, needle: token.bytes) {
+                    } else if Self.containsBytesSIMD(entry.titleBytes, needle: token.bytes) {
                         tokenScore = 75
                     }
 
-                    if tokenScore == 0, containsBytes(entry.textBytes, needle: token.bytes) {
+                    if tokenScore == 0, Self.containsBytesSIMD(entry.textBytes, needle: token.bytes) {
                         tokenScore = 55
                     }
 
-                    if tokenScore < 65, hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
+                    // Chinese Pinyin & initials match (ASCII queries like "jtb" or "jiantieban" -> "剪贴板")
+                    if tokenScore == 0, token.isASCII, !entry.pinyinInitialsBytes.isEmpty {
+                        if Self.hasPrefixBytes(entry.pinyinInitialsBytes, prefix: token.bytes) {
+                            tokenScore = 72
+                        } else if Self.containsBytesSIMD(entry.pinyinInitialsBytes, needle: token.bytes) {
+                            tokenScore = 62
+                        } else if Self.containsBytesSIMD(entry.pinyinFullBytes, needle: token.bytes) {
+                            tokenScore = 58
+                        }
+                    }
+
+                    if tokenScore < 65, Self.hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
                         tokenScore = max(tokenScore, 65)
-                    } else if tokenScore < 45, containsBytes(entry.sourceBytes, needle: token.bytes) {
+                    } else if tokenScore < 45, Self.containsBytesSIMD(entry.sourceBytes, needle: token.bytes) {
                         tokenScore = max(tokenScore, 45)
                     }
 
-                    if tokenScore == 0, !entry.filesBytes.isEmpty, containsBytes(entry.filesBytes, needle: token.bytes) {
+                    if tokenScore == 0, !entry.filesBytes.isEmpty, Self.containsBytesSIMD(entry.filesBytes, needle: token.bytes) {
                         tokenScore = 50
                     }
 
-                    if tokenScore == 0, token.bytes.count >= 2, token.bytes.count <= 16, isPureASCII(token.bytes) {
-                        if let fuzzy = fuzzyASCIIScore(needle: token.bytes, haystack: entry.titleBytes) {
+                    if tokenScore == 0, token.isASCII, token.bytes.count >= 2, token.bytes.count <= 16 {
+                        if let fuzzy = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.titleBytes) {
                             tokenScore = fuzzy
-                        } else if let fuzzyApp = fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
+                        } else if let fuzzyApp = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
                             tokenScore = fuzzyApp
                         }
                     }
                 }
 
                 if tokenScore == 0 {
-                    matchedAll = false
-                    break
+                    return
                 }
                 totalScore += tokenScore
             }
 
-            if matchedAll {
-                scored.append((entry.item, totalScore))
+            scored.append((idx, entry.item, totalScore))
+        }
+
+        if canNarrow {
+            for idx in lastMatchedIndices {
+                evaluateIndex(idx)
+            }
+        } else {
+            for idx in 0..<entries.count {
+                evaluateIndex(idx)
             }
         }
+
+        // Record narrowing snapshot for the next keystroke
+        lastCacheGeneration = mutationGeneration
+        lastFilter = filter
+        lastQueryLower = queryLower
+        lastMatchedIndices = scored.map(\.index)
 
         scored.sort { lhs, rhs in
             if lhs.item.isPinned != rhs.item.isPinned {
@@ -201,10 +255,10 @@ public final class FastSearchEngine {
             return lhs.item.lastUsedAt > rhs.item.lastUsedAt
         }
 
-        let count = min(limit, scored.count)
+        let outCount = min(limit, scored.count)
         var out: [ClipboardItem] = []
-        out.reserveCapacity(count)
-        for i in 0..<count {
+        out.reserveCapacity(outCount)
+        for i in 0..<outCount {
             out.append(scored[i].item)
         }
         return out
@@ -238,8 +292,15 @@ public final class FastSearchEngine {
 
     // MARK: - Private Helpers
 
+    private func invalidateQueryCache() {
+        mutationGeneration &+= 1
+        lastQueryLower = ""
+        lastMatchedIndices.removeAll(keepingCapacity: true)
+    }
+
     private func makeEntry(for item: ClipboardItem) -> Entry {
-        let titleBytes = Array(item.previewTitle.lowercased().utf8)
+        let preview = item.previewTitle
+        let titleBytes = Array(preview.lowercased().utf8)
         let textBytes: [UInt8]
         if let raw = item.textContent {
             let slice = raw.count > 4096 ? String(raw.prefix(4096)) : raw
@@ -252,13 +313,56 @@ public final class FastSearchEngine {
             ? []
             : Array(item.fileURLs.joined(separator: "\n").lowercased().utf8)
 
+        let (pinyinFull, pinyinInitials) = Self.extractPinyinBytesIfCJK(preview)
+
         return Entry(
             item: item,
             titleBytes: titleBytes,
             textBytes: textBytes,
             sourceBytes: sourceBytes,
-            filesBytes: filesBytes
+            filesBytes: filesBytes,
+            pinyinFullBytes: pinyinFull,
+            pinyinInitialsBytes: pinyinInitials
         )
+    }
+
+    /// Computes full Pinyin + initials ONLY if the title contains CJK ideographs (0 ns cost for ASCII!).
+    private static func extractPinyinBytesIfCJK(_ text: String) -> (full: [UInt8], initials: [UInt8]) {
+        var hasCJK = false
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v) {
+                hasCJK = true
+                break
+            }
+        }
+        guard hasCJK else { return ([], []) }
+
+        let sample = text.count > 80 ? String(text.prefix(80)) : text
+        let mutable = NSMutableString(string: sample)
+        CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+        CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
+        let latin = (mutable as String).lowercased()
+
+        var full: [UInt8] = []
+        var initials: [UInt8] = []
+        full.reserveCapacity(latin.utf8.count)
+        initials.reserveCapacity(48)
+
+        var atWordStart = true
+        for b in latin.utf8 {
+            let isAlnum = (b >= 97 && b <= 122) || (b >= 48 && b <= 57) // a-z, 0-9
+            if isAlnum {
+                full.append(b)
+                if atWordStart {
+                    initials.append(b)
+                    atWordStart = false
+                }
+            } else {
+                atWordStart = true
+            }
+        }
+        return (full, initials)
     }
 
     private func insertSorted(_ entry: Entry) {
@@ -284,35 +388,39 @@ public final class FastSearchEngine {
     }
 
     @inline(__always)
-    private func hasPrefixBytes(_ haystack: [UInt8], prefix: [UInt8]) -> Bool {
+    private static func hasPrefixBytes(_ haystack: [UInt8], prefix: [UInt8]) -> Bool {
         let pCount = prefix.count
         guard pCount > 0, haystack.count >= pCount else { return false }
-        for i in 0..<pCount {
-            if haystack[i] != prefix[i] { return false }
+        return haystack.withUnsafeBufferPointer { hBuf in
+            prefix.withUnsafeBufferPointer { pBuf in
+                guard let hPtr = hBuf.baseAddress, let pPtr = pBuf.baseAddress else { return false }
+                return memcmp(hPtr, pPtr, pCount) == 0
+            }
         }
-        return true
     }
 
+    /// ARM64 NEON SIMD-accelerated byte scan via Darwin `memchr` + `memcmp`.
     @inline(__always)
-    private func containsBytes(_ haystack: [UInt8], needle: [UInt8]) -> Bool {
+    private static func containsBytesSIMD(_ haystack: [UInt8], needle: [UInt8]) -> Bool {
         let nCount = needle.count
         let hCount = haystack.count
         guard nCount > 0, hCount >= nCount else { return false }
-        let first = needle[0]
-        let lastStart = hCount - nCount
+        let first = Int32(needle[0])
+
         return haystack.withUnsafeBufferPointer { hBuf in
             needle.withUnsafeBufferPointer { nBuf in
-                guard let hPtr = hBuf.baseAddress, let nPtr = nBuf.baseAddress else { return false }
-                var i = 0
-                while i <= lastStart {
-                    if hPtr[i] == first {
-                        var j = 1
-                        while j < nCount && hPtr[i + j] == nPtr[j] {
-                            j += 1
-                        }
-                        if j == nCount { return true }
+                guard let hBase = hBuf.baseAddress, let nBase = nBuf.baseAddress else { return false }
+                var offset = 0
+                let limit = hCount - nCount
+                while offset <= limit {
+                    guard let hitRaw = memchr(hBase + offset, first, limit - offset + 1) else {
+                        return false
                     }
-                    i += 1
+                    let hitOffset = UnsafePointer<UInt8>(hitRaw.assumingMemoryBound(to: UInt8.self)) - hBase
+                    if nCount == 1 || memcmp(hBase + hitOffset + 1, nBase + 1, nCount - 1) == 0 {
+                        return true
+                    }
+                    offset = hitOffset + 1
                 }
                 return false
             }
@@ -320,7 +428,7 @@ public final class FastSearchEngine {
     }
 
     @inline(__always)
-    private func isPureASCII(_ bytes: [UInt8]) -> Bool {
+    private static func isPureASCII(_ bytes: [UInt8]) -> Bool {
         for b in bytes {
             if b >= 0x80 { return false }
         }
@@ -328,7 +436,7 @@ public final class FastSearchEngine {
     }
 
     @inline(__always)
-    private func fuzzyASCIIScore(needle: [UInt8], haystack: [UInt8]) -> Int? {
+    private static func fuzzyASCIIScore(needle: [UInt8], haystack: [UInt8]) -> Int? {
         let nCount = needle.count
         let hCount = haystack.count
         guard nCount > 0, hCount >= nCount else { return nil }

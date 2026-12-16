@@ -81,6 +81,7 @@ struct HistoryListView: View {
             onTogglePin: { store.togglePin(item) },
             onDelete: { store.deleteItem(item) }
         )
+        .equatable()
         .id(item.id)
         .contentShape(Rectangle())
         .onHover { hovering in
@@ -163,7 +164,7 @@ struct HistoryListView: View {
     }
 }
 
-private struct HistoryRowView: View {
+private struct HistoryRowView: View, Equatable {
     let item: ClipboardItem
     let isSelected: Bool
     let isHovered: Bool
@@ -174,6 +175,16 @@ private struct HistoryRowView: View {
     let searchQuery: String
     let onTogglePin: () -> Void
     let onDelete: () -> Void
+
+    static func == (lhs: HistoryRowView, rhs: HistoryRowView) -> Bool {
+        lhs.item == rhs.item
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isHovered == rhs.isHovered
+            && lhs.shortcutIndex == rhs.shortcutIndex
+            && lhs.now == rhs.now
+            && lhs.language == rhs.language
+            && lhs.searchQuery == rhs.searchQuery
+    }
 
     var body: some View {
         HStack(spacing: 9) {

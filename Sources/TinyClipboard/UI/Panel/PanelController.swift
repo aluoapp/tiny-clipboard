@@ -64,7 +64,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
         panel.makeKey()
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.08
+            ctx.duration = 0.055
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }

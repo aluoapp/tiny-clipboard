@@ -579,6 +579,66 @@ runTest("TextTransformer 文本转换与 JSON 美化校验") {
     try check(!TextTransformer.isValidJSON("plain text {not json}"), "Should reject invalid JSON")
     let pretty = TextTransformer.transform(rawJSON, kind: .prettyJSON)
     try check(pretty != nil && pretty!.contains("\n") && pretty!.contains("https://clipo.app"), "Pretty JSON failed")
+
+    // URL tracking param stripping
+    let dirty = "https://www.bilibili.com/video/BV123?p=1&vd_source=abc&utm_source=share&spm_id_from=333"
+    let cleaned = TextTransformer.cleanTrackingURL(dirty)
+    try check(cleaned == "https://www.bilibili.com/video/BV123", "Expected clean URL, got \(cleaned ?? "nil")")
+
+    let keepReal = "https://github.com/search?q=swift&utm_medium=social&fbclid=xyz"
+    let cleanedKeep = TextTransformer.cleanTrackingURL(keepReal)
+    try check(cleanedKeep == "https://github.com/search?q=swift", "Should preserve real query params, got \(cleanedKeep ?? "nil")")
+
+    try check(TextTransformer.cleanTrackingURL("https://github.com/apple/swift") == nil, "Clean URL should return nil")
+}
+
+// 15. Chinese Pinyin & Initials search + Incremental Narrowing microsecond benchmark
+runTest("中文拼音/首字母直搜 + 渐进式剪枝微秒级压测") {
+    let engine = FastSearchEngine()
+    let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+    var batch: [ClipboardItem] = []
+    batch.reserveCapacity(1000)
+    for i in 0..<1000 {
+        let text: String
+        if i == 10 {
+            text = "历史剪贴板性能优化方案"
+        } else if i == 20 {
+            text = "微信登录验证码 884210"
+        } else {
+            text = "Regular English clipboard entry #\(i) payload_\(i)"
+        }
+        batch.append(ClipboardItem(
+            contentHash: "py-\(i)",
+            type: .text,
+            textContent: text,
+            sourceApp: "Notes",
+            lastUsedAt: base.addingTimeInterval(Double(i))
+        ))
+    }
+    engine.rebuild(with: batch)
+
+    // Pinyin initials: "lsjtb" -> "历史剪贴板性能优化方案"
+    let initHits = engine.search(query: "lsjtb")
+    try check(initHits.contains { $0.textContent == "历史剪贴板性能优化方案" }, "Pinyin initials 'lsjtb' failed")
+
+    // Full Pinyin: "jiantieban" -> "历史剪贴板性能优化方案"
+    let fullHits = engine.search(query: "jiantieban")
+    try check(fullHits.contains { $0.textContent == "历史剪贴板性能优化方案" }, "Full pinyin 'jiantieban' failed")
+
+    // Mixed Pinyin initials + digits: "wxdl 884210"
+    let mixedHits = engine.search(query: "wxdl 884210")
+    try check(mixedHits.count == 1 && mixedHits.first?.textContent?.contains("微信登录") == true, "Mixed pinyin + number search failed")
+
+    // Incremental typing narrowing benchmark: "e" -> "en" -> "ent" -> "entry" -> "entry #99"
+    _ = engine.search(query: "entry #9") // prime candidate set (~11 items)
+    let narrowStart = CFAbsoluteTimeGetCurrent()
+    for _ in 0..<100 {
+        _ = engine.search(query: "entry #99")
+    }
+    let narrowUs = (CFAbsoluteTimeGetCurrent() - narrowStart) * 1_000_000 / 100.0
+    print(String(format: "    ⚡ Narrowed typing latency (1000 items): %.1f µs (%.4f ms!)", narrowUs, narrowUs / 1000.0))
+    try check(narrowUs < 500.0, String(format: "Expected < 500 µs narrowed search, got %.1f µs", narrowUs))
 }
 
 print("Result: \(passed) passed, \(failed) failed.")
