@@ -1,36 +1,178 @@
-# Clipo
+<div align="center">
+  <img src="docs/assets/clipo-icon.png" width="112" height="112" alt="Clipo App Icon" />
 
-极致轻量、纯原生 Swift 构建的 macOS 历史剪贴板工具，专注平替 Raycast 的 Clipboard History，配备可爱小熊猫图标、4 语言实时切换与微秒级内存模糊搜索引擎。
+  <h1>Clipo</h1>
 
-## 核心特性
+  <p>
+    <strong>An ultra-lightweight, native macOS clipboard history manager built purely in Swift.</strong><br />
+    Zero bloat, zero third-party dependencies, microsecond search, and Raycast-grade keyboard ergonomics.
+  </p>
 
-- **极致性能（v1.3 ARM64 SIMD + 增量引擎）**：
-  - 100% 原生 Swift + SwiftUI + AppKit + SQLite，零第三方依赖，打包体积仅 **~2.9 MB**。
-  - **SIMD `memchr` + 渐进式剪枝搜索引擎**：1,000 条记录模糊检索仅需 **0.006 ms（6 微秒，较 SQLite 快 45 倍）**，新增复制增量入库仅 **0.004 ms**；原生零依赖支持**中文全拼 / 首字母直搜**（如免切输入法敲 `lsjtb` 搜「历史剪贴板」）与 `@app` 来源定向搜索（如 `@wechat`、`@chrome swift`）。
-  - **零闪烁 LRU 硬件降采样图片管线**：确定性有界 LRU + `ImageIO` 960px 视网膜极速解码 + 相邻图片 `n±1` 后台预热（切图 0ms 瞬出）+ `Equatable` 列表行局部重绘。
-- **四语言原生支持（即时热切换）**：
-  - 支持 **English** / **简体中文** / **繁體中文** / **日本語**，默认跟随系统语言，也可在偏好设置中一键切换（浮窗、预览、菜单栏即时生效，无需重启）。
-- **Raycast 风格极速交互**：
-  - 纯无焦点抢占通透毛玻璃左右分栏浮窗（`740 × 470`），呼出时原应用输入框完全不失焦，隐藏旧式粗滚动条，跨全屏 Space 呼出，支持搜索词高亮、悬停快捷操作与单实例防重保护。
-  - 全键盘闭环：`⌥V` 呼出（可自定义/预设）、`↑/↓` 与 `⌘↑/⌘↓` 跳转、`Enter` 粘贴、`⇧Enter` 纯文本、`⌘1~9` 速贴、`⌘Z` **误删一键恢复（含图片原图）**、`⌘K` 快捷动作菜单（含 **JSON 美化、URL 清理跟踪参数、大小写转换、压缩单行、另存图片**）、`⌘O` 打开/访达显示、`⌘S` 另存图片、`⌘⇧C` 复制不关窗、`⌘P` 收藏、`⌘⌫` 删除、`Tab/⇧Tab` 切换分类、`⌘,` 偏好设置（支持「单击直接粘贴」开关）、`Esc` 清搜索/关闭。
-- **富媒体细节增强**：
-  - 文本（代码自动等宽卡片）、十六进制色值（HEX + 一键复制 RGB / HSL）、网页链接（一键打开浏览器）、图片（透明棋盘格底纹 + 预览打开）、多文件（访达显示 + 复制路径）。
-- **隐私与双模式分发**：
-  - 自动忽略 1Password / Bitwarden / Keychain 等 `Concealed` / `Transient` 敏感内容及自定义黑名单。
-  - 支持 **Direct 直装增强版**（回车自动粘贴）与 **App Store 沙盒版**（`-DAPP_STORE`）。
+  <p>
+    <strong>English</strong> &nbsp;|&nbsp;
+    <a href="README.zh-CN.md">简体中文</a> &nbsp;|&nbsp;
+    <a href="README.zh-TW.md">繁體中文</a> &nbsp;|&nbsp;
+    <a href="README.ja.md">日本語</a>
+  </p>
 
-## 快速构建与安装
+  <p>
+    <img src="https://img.shields.io/badge/macOS-13.0%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+" />
+    <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
+    <img src="https://img.shields.io/badge/App%20Size-~3%20MB-2ea44f?style=flat-square" alt="App Size ~3 MB" />
+    <img src="https://img.shields.io/badge/Dependencies-0-007ACC?style=flat-square" alt="Zero Dependencies" />
+    <img src="https://img.shields.io/badge/Languages-EN%20%7C%20简%20%7C%20繁%20%7C%20日本語-6f42c1?style=flat-square" alt="4 Languages" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
+  </p>
+</div>
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/assets/screenshot-light.png" width="760" alt="Clipo Light Mode — Split Panel & Color Swatch Preview" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshot-dark-actions.png" width="760" alt="Clipo Dark Mode — ⌘K Quick Actions & JSON Formatting" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshot-settings.png" width="560" alt="Clipo Preferences — Hotkey Presets, Paste Behavior & 4 Languages" />
+</p>
+
+---
+
+## Why Clipo?
+
+If you love Raycast's Clipboard History but don't want a massive multi-hundred-megabyte launcher running in the background just to remember what you copied, **Clipo** is built for you.
+
+Clipo does **one thing** and does it at native Apple Silicon speed: silently capture your clipboard history, stay invisible in the menu bar (`0.0%` idle CPU), pop up without stealing focus from your active text field, and paste back in milliseconds.
+
+---
+
+## Performance Benchmarks
+
+Measured on Apple Silicon (`Release` build, 1,000 clipboard entries):
+
+| Metric | Result | Notes |
+| :--- | :---: | :--- |
+| **App Bundle Size** | **~3.0 MB** | Pure Swift + SwiftUI + AppKit + system SQLite, **0 external dependencies** |
+| **1,000-Item Search Latency** | **0.006 ms** (6 µs) | ARM64 SIMD `memchr` + incremental query narrowing (**45× faster than SQLite**) |
+| **Live Copy Ingestion** | **0.004 ms** (4 µs) | O(1) incremental in-memory index update — zero full DB reloads |
+| **Idle CPU Usage** | **0.0%** | Adaptive pasteboard polling (`0.2s` active burst → `0.5s` low-power idle) |
+| **Image Preview Switching** | **~0 ms** | Hardware `ImageIO` 960px downsampling + bounded LRU + `n±1` adjacent pre-warming |
+
+---
+
+## Key Features
+
+- **Non-Activating Raycast-Style Panel (`740 × 470`)**
+  - Opens over any window — including full-screen apps and Spaces — **without stealing focus** from your active input box.
+  - Luminous Light & Dark frosted glass themes, clean scrollbar-free split view, and `Equatable` row rendering.
+- **Instant Multi-Modal Search**
+  - Sub-millisecond fuzzy search with live keyword highlighting.
+  - **`@app` source filtering**: type `@chrome`, `@wechat`, or `@xcode swift` to scope by source app.
+  - **Built-in Chinese Pinyin & initials search**: search Chinese entries without switching input methods (e.g. type `lsjtb` or `jiantieban` to find `历史剪贴板`).
+- **Multi-Type Clipboard Support**
+  - **Text & Code**: smart monospace code cards, character & line counters.
+  - **Hex Colors**: automatic color swatch preview (`#38BDF8`, `#RRGGBBAA`) with one-click **RGB / HSL** copy.
+  - **Web Links**: domain preview, open in browser (`⌘O`), and **Strip Tracking Params** (`utm_*`, `fbclid`, `spm`, `vd_source`, etc.).
+  - **Images**: PNG/TIFF capture with deduplication, transparent checkerboard preview, full compatibility across WeChat / Chrome / Electron / Slack / Notion (`public.png` + `public.file-url` + lazy `public.tiff`), and Save As PNG (`⌘S`).
+  - **Files**: multi-file copy support, reveal in Finder (`⌘O`), or copy raw paths.
+- **`⌘K` Quick Actions & `⌘Z` Undo Delete**
+  - Press `⌘K` on any item for instant actions: **Pretty-Print JSON**, **Trim to Single Line**, **UPPERCASE / lowercase**, **Clean URL**, **Copy Without Closing (`⇧⌘C`)**, **Save Image (`⌘S`)**.
+  - Accidentally deleted an entry or screenshot? Press **`⌘Z`** to immediately restore it (including image files).
+- **Privacy First — 100% Local**
+  - Automatically ignores `Concealed`, `Transient`, and `AutoGenerated` clipboard markers (1Password, Bitwarden, Keychain, KeePassXC, etc.).
+  - Customizable ignored-apps blacklist in Preferences.
+  - Zero telemetry, zero network calls; everything stays locally in `~/Library/Application Support/Clipo`.
+- **4 Languages with Instant Hot-Switch**
+  - **English**, **简体中文**, **繁體中文**, and **日本語** — follows macOS system language by default or switches live in Preferences without restarting.
+- **Dual Distribution Modes**
+  - **Direct Enhanced** (default): supports direct auto-paste on Enter via macOS Accessibility API, plus runtime toggle between *Direct Paste* and *Copy Only* (and optional *Single-Click to Paste*).
+  - **App Store Sandbox (`-DAPP_STORE`)**: compiles cleanly with `com.apple.security.app-sandbox = true` and excludes Accessibility automation code.
+
+---
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `⌥ V` | Toggle Clipo floating panel *(customizable + presets in Preferences)* |
+| `↑` / `↓` or `⌃P` / `⌃N` | Move selection up / down |
+| `⌘↑` / `⌘↓` | Jump to top / bottom |
+| `PageUp` / `PageDown` | Page through history |
+| `Enter` | Paste selected item *(or copy only depending on setting)* |
+| `⇧ Enter` | Paste as plain text / copy file paths |
+| `⌘ 1` – `⌘ 9` | Instant paste top 9 items |
+| `⌘ K` | Open Quick Actions menu *(JSON format, Clean URL, transforms, etc.)* |
+| `⌘ C` | Copy to clipboard and close |
+| `⇧ ⌘ C` | Copy to clipboard *(keep panel open)* |
+| `⌘ P` | Pin / Unpin item *(pinned items are never auto-pruned)* |
+| `⌘ ⌫` | Delete selected item |
+| `⌘ Z` | Undo last deletion *(restores text & images)* |
+| `⌘ O` | Open link in browser / image in Preview / reveal file in Finder |
+| `⌘ S` | Save selected image as PNG |
+| `Tab` / `⇧ Tab` | Cycle category filters *(All / Text / Links / Images / Files / Pinned)* |
+| `⌘ F` / `⌘ L` | Refocus search bar |
+| `⌘ ,` | Open Preferences |
+| `Esc` | Clear search query, or close panel |
+
+---
+
+## Build & Install
+
+Requires **macOS 13+** and Xcode Command Line Tools (`swift` 5.9+; full Xcode is not required).
 
 ```bash
-# 运行全部白盒单元测试与 1000 条性能基准测试
+git clone https://github.com/aluoapp/tiny-clipboard.git
+cd tiny-clipboard
+
+# Run all 15 unit tests & performance benchmarks
 make test
 
-# 构建直装增强版并运行（生成 dist/direct/Clipo.app）
-make run
-
-# 安装到 /Applications 并启动
+# Build Direct Enhanced Release bundle and install to /Applications/Clipo.app
 make install
 
-# 构建 Mac App Store 沙盒版（生成 dist/appstore/Clipo.app）
+# Or build & run locally without installing to /Applications
+make run
+
+# Build Mac App Store sandboxed bundle (dist/appstore/Clipo.app)
 make build-appstore
 ```
+
+---
+
+## Permissions
+
+- **Clipboard Monitoring & Global Hotkey**: Works out of the box with **no special permissions**.
+- **Auto-Paste on Enter (Direct build only)**: Grant permission once in **System Settings → Privacy & Security → Accessibility → Clipo**. Without it, Clipo gracefully copies items to your clipboard so you can press `⌘V` manually.
+  - *Note for local builds*: Rebuilding locally changes the ad-hoc signature hash. If auto-paste stops after reinstalling, remove the old `Clipo` entry with `−` in Accessibility settings (or run `tccutil reset Accessibility com.clipo.app`) and re-enable it.
+
+---
+
+## Project Structure
+
+```text
+├── Config/                      # Info.plist, Direct & AppStore entitlements
+├── Resources/                   # Swallow mascot source icon
+├── Sources/
+│   ├── TinyClipboardCore/       # Platform-clean core library (unit tested)
+│   │   ├── Localization/        # 4-language hot-reload L10n engine
+│   │   ├── Models/              # ClipboardItem, AppSettings, HotkeyConfig
+│   │   ├── Services/            # FastSearchEngine (SIMD + Pinyin), PrivacyFilter, TextTransformer
+│   │   └── Storage/             # SQLite WAL DatabaseManager, ImageStore
+│   └── TinyClipboard/           # Native macOS AppKit + SwiftUI app
+│       ├── App/                 # AppDelegate (single-instance, menu bar, migration)
+│       ├── Services/            # ClipboardMonitor, PasteService, HotkeyManager, AppIconCache
+│       └── UI/                  # FloatingPanel, ClipboardView, HistoryList, PreviewPane, Settings
+├── Tests/TinyClipboardCoreTests/# 15 white-box unit & benchmark tests
+└── scripts/                     # Retina iconset generator, menu bar template generator, bundler
+```
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
