@@ -630,7 +630,9 @@ public final class ClipboardStore: ObservableObject {
             return false
         }
 
-        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // Only inspect actual user modifiers; macOS attaches .numericPad/.function to arrow keys
+        // and .capsLock when Caps Lock is active, which would otherwise break mods.isEmpty checks.
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let keyCode = event.keyCode
 
         // When ⌘K Action Menu is open, route navigation inside the menu
