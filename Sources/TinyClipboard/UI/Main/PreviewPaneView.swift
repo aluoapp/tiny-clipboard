@@ -4,35 +4,47 @@ import TinyClipboardCore
 
 struct PreviewPaneView: View {
     @ObservedObject var store: ClipboardStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var previewSurfaceColor: Color {
+        colorScheme == .dark ? Color.white.opacity(0.03) : Color.white.opacity(0.72)
+    }
+
+    private var metaFooterColor: Color {
+        colorScheme == .dark ? Color.black.opacity(0.16) : Color.black.opacity(0.025)
+    }
 
     var body: some View {
-        if let item = store.selectedItem {
-            VStack(spacing: 0) {
-                previewHeader(for: item)
-                Divider().opacity(0.4)
-                previewContent(for: item)
-                Divider().opacity(0.4)
-                metadataFooter(for: item)
-            }
-        } else {
-            VStack(spacing: 10) {
-                if let mascot = AppIconCache.shared.mascotLogo {
-                    Image(nsImage: mascot)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 54, height: 54)
-                        .opacity(0.85)
-                } else {
-                    Image(systemName: "sidebar.right")
-                        .font(.system(size: 26, weight: .light))
+        Group {
+            if let item = store.selectedItem {
+                VStack(spacing: 0) {
+                    previewHeader(for: item)
+                    Divider().opacity(colorScheme == .dark ? 0.35 : 0.25)
+                    previewContent(for: item)
+                    Divider().opacity(colorScheme == .dark ? 0.35 : 0.25)
+                    metadataFooter(for: item)
+                }
+            } else {
+                VStack(spacing: 10) {
+                    if let mascot = AppIconCache.shared.mascotLogo {
+                        Image(nsImage: mascot)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 54, height: 54)
+                            .opacity(0.85)
+                    } else {
+                        Image(systemName: "sidebar.right")
+                            .font(.system(size: 26, weight: .light))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Text(store.t("preview.empty"))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(.tertiary)
                 }
-                Text(store.t("preview.empty"))
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(previewSurfaceColor)
     }
 
     private func previewHeader(for item: ClipboardItem) -> some View {
@@ -134,7 +146,7 @@ struct PreviewPaneView: View {
 
     private func textPreview(for item: ClipboardItem) -> some View {
         let isCode = looksLikeCode(item.textContent)
-        return ScrollView([.vertical]) {
+        return ScrollView([.vertical], showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 if let hex = item.hexColorComponents {
                     colorSwatchCard(rawHex: item.textContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", rgba: hex)
@@ -215,7 +227,7 @@ struct PreviewPaneView: View {
 
     private func linkPreview(for item: ClipboardItem) -> some View {
         let raw = item.textContent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return ScrollView {
+        return ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
                     ZStack {
@@ -269,7 +281,7 @@ struct PreviewPaneView: View {
     }
 
     private func filePreview(for item: ClipboardItem) -> some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(item.fileURLs, id: \.self) { path in
                     let exists = FileManager.default.fileExists(atPath: path)
@@ -335,7 +347,7 @@ struct PreviewPaneView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(Color.primary.opacity(0.025))
+        .background(metaFooterColor)
     }
 
     private func metaRow(_ label: String, value: String) -> some View {

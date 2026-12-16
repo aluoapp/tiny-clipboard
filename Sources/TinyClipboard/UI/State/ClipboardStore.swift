@@ -46,7 +46,13 @@ public final class ClipboardStore: ObservableObject {
             applyInstantSearch(preserveSelection: false)
         }
     }
-    @Published public var selectedItemID: UUID?
+    @Published public var selectedItemID: UUID? {
+        didSet {
+            if let item = selectedItem, item.type == .image {
+                AppIconCache.shared.prewarmPreview(url: imageStore.url(forRelativePath: item.imagePath))
+            }
+        }
+    }
     @Published public private(set) var totalItemCount: Int = 0
     @Published public private(set) var diskUsageBytes: Int64 = 0
     @Published public private(set) var accessibilityTrusted: Bool = false
@@ -170,21 +176,26 @@ public final class ClipboardStore: ObservableObject {
         self.items = results
 
         if preserveSelection, let current = selectedItemID, results.contains(where: { $0.id == current }) {
+            prewarmVisibleThumbnails()
             return
         }
         selectedItemID = results.first?.id
+        prewarmVisibleThumbnails()
     }
 
     private func prewarmVisibleThumbnails() {
         var urls: [URL] = []
-        urls.reserveCapacity(12)
-        for item in items.prefix(16) where item.type == .image {
+        urls.reserveCapacity(24)
+        for item in items.prefix(24) where item.type == .image {
             if let url = imageStore.url(forRelativePath: item.thumbPath ?? item.imagePath) {
                 urls.append(url)
             }
         }
         if !urls.isEmpty {
             AppIconCache.shared.prewarmThumbnails(urls: urls)
+        }
+        if let current = selectedItem, current.type == .image {
+            AppIconCache.shared.prewarmPreview(url: imageStore.url(forRelativePath: current.imagePath))
         }
     }
 

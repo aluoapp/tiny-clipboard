@@ -16,7 +16,7 @@ struct HistoryListView: View {
             if store.items.isEmpty {
                 emptyState
             } else {
-                ScrollView(.vertical, showsIndicators: true) {
+                ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if store.selectedFilter == .all && !store.pinnedItems.isEmpty {
                             sectionHeader(store.t("list.pinned"), count: store.pinnedItems.count)
@@ -40,6 +40,7 @@ struct HistoryListView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
                 }
+                .scrollIndicators(.hidden)
                 .onChange(of: store.selectedItemID) { newID in
                     if let newID {
                         withAnimation(.easeOut(duration: 0.10)) {
@@ -253,9 +254,9 @@ private struct HistoryRowView: View {
 
     private var rowBackgroundColor: Color {
         if isSelected {
-            return Color.accentColor.opacity(0.20)
+            return Color.accentColor.opacity(0.16)
         } else if isHovered {
-            return Color.primary.opacity(0.06)
+            return Color.primary.opacity(0.05)
         }
         return Color.clear
     }

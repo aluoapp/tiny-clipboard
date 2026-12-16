@@ -129,8 +129,8 @@ struct AsyncPreviewImage: View {
                 .aspectRatio(contentMode: .fit)
                 .frame(maxWidth: maxSize.width, maxHeight: maxSize.height)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .shadow(color: Color.black.opacity(0.18), radius: 8, y: 3)
-        } else if let url, FileManager.default.fileExists(atPath: url.path) {
+                .shadow(color: Color.black.opacity(0.14), radius: 8, y: 3)
+        } else if let url, !cache.isPreviewFailed(for: url), FileManager.default.fileExists(atPath: url.path) {
             ProgressView()
                 .controlSize(.small)
         } else {
@@ -148,7 +148,10 @@ struct AsyncPreviewImage: View {
 
 /// Subtle checkerboard pattern for transparent PNG previews.
 struct CheckerboardBackdrop: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
+        let tint = colorScheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.03)
         Canvas { context, size in
             let tile: CGFloat = 10
             let cols = Int(ceil(size.width / tile))
@@ -156,7 +159,7 @@ struct CheckerboardBackdrop: View {
             for r in 0..<rows {
                 for c in 0..<cols where (r + c).isMultiple(of: 2) {
                     let rect = CGRect(x: CGFloat(c) * tile, y: CGFloat(r) * tile, width: tile, height: tile)
-                    context.fill(Path(rect), with: .color(Color.primary.opacity(0.035)))
+                    context.fill(Path(rect), with: .color(tint))
                 }
             }
         }

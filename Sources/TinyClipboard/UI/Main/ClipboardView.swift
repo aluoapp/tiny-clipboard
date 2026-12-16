@@ -3,31 +3,61 @@ import TinyClipboardCore
 
 public struct ClipboardView: View {
     @ObservedObject var store: ClipboardStore
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(store: ClipboardStore) {
         self.store = store
     }
 
+    private var baseTint: Color {
+        colorScheme == .dark
+            ? Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.68)
+            : Color.white.opacity(0.68)
+    }
+
+    private var headerTint: Color {
+        colorScheme == .dark ? Color.white.opacity(0.025) : Color.white.opacity(0.50)
+    }
+
+    private var sidebarTint: Color {
+        colorScheme == .dark ? Color.black.opacity(0.10) : Color.black.opacity(0.018)
+    }
+
+    private var footerTint: Color {
+        colorScheme == .dark ? Color.black.opacity(0.22) : Color.white.opacity(0.55)
+    }
+
+    private var hairlineOpacity: Double {
+        colorScheme == .dark ? 0.32 : 0.22
+    }
+
     public var body: some View {
         ZStack {
-            VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow)
+            VisualEffectBackground(
+                material: colorScheme == .dark ? .hudWindow : .popover,
+                blendingMode: .behindWindow
+            )
+            baseTint
 
             VStack(spacing: 0) {
                 searchHeader
-                Divider().opacity(0.45)
+                    .background(headerTint)
+                Divider().opacity(hairlineOpacity)
                 filterBar
-                Divider().opacity(0.35)
+                    .background(headerTint.opacity(0.6))
+                Divider().opacity(hairlineOpacity)
 
                 HStack(spacing: 0) {
                     HistoryListView(store: store)
                         .frame(width: 300)
-                    Divider().opacity(0.45)
+                        .background(sidebarTint)
+                    Divider().opacity(hairlineOpacity)
                     PreviewPaneView(store: store)
                         .frame(maxWidth: .infinity)
                 }
                 .frame(maxHeight: .infinity)
 
-                Divider().opacity(0.45)
+                Divider().opacity(hairlineOpacity)
                 footerBar
             }
 
@@ -74,7 +104,10 @@ public struct ClipboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                .strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10),
+                    lineWidth: 1
+                )
         )
     }
 
@@ -228,7 +261,7 @@ public struct ClipboardView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color.primary.opacity(0.03))
+        .background(footerTint)
     }
 
     private var quickActionsOverlay: some View {
