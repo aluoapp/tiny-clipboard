@@ -142,6 +142,8 @@ public final class AppSettings: ObservableObject {
         static let lanSyncSaveDirectoryPath = "tc.lanSync.saveDirectoryPath"
         static let lanSyncSaveDirectoryBookmark = "tc.lanSync.saveDirectoryBookmark"
         static let lanSyncSaveImagesToFolder = "tc.lanSync.saveImagesToFolder"
+        static let lanSyncAllowPhoneBrowseHistory = "tc.lanSync.allowPhoneBrowseHistory"
+        static let lanSyncAutoPushMacCopies = "tc.lanSync.autoPushMacCopies"
     }
 
     private let defaults: UserDefaults
@@ -257,6 +259,14 @@ public final class AppSettings: ObservableObject {
 
     @Published public var lanSyncSaveImagesToFolder: Bool {
         didSet { defaults.set(lanSyncSaveImagesToFolder, forKey: Keys.lanSyncSaveImagesToFolder) }
+    }
+
+    @Published public var lanSyncAllowPhoneBrowseHistory: Bool {
+        didSet { defaults.set(lanSyncAllowPhoneBrowseHistory, forKey: Keys.lanSyncAllowPhoneBrowseHistory) }
+    }
+
+    @Published public var lanSyncAutoPushMacCopies: Bool {
+        didSet { defaults.set(lanSyncAutoPushMacCopies, forKey: Keys.lanSyncAutoPushMacCopies) }
     }
 
     public var resolvedLanguage: ResolvedLanguage {
@@ -409,6 +419,14 @@ public final class AppSettings: ObservableObject {
         } else {
             self.lanSyncSaveImagesToFolder = true
         }
+
+        if defaults.object(forKey: Keys.lanSyncAllowPhoneBrowseHistory) != nil {
+            self.lanSyncAllowPhoneBrowseHistory = defaults.bool(forKey: Keys.lanSyncAllowPhoneBrowseHistory)
+        } else {
+            self.lanSyncAllowPhoneBrowseHistory = true
+        }
+
+        self.lanSyncAutoPushMacCopies = defaults.bool(forKey: Keys.lanSyncAutoPushMacCopies)
     }
 
     public static var defaultLanSyncSaveDirectoryURL: URL {

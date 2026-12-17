@@ -58,6 +58,7 @@ public struct LanSyncPingResponse: Codable, Sendable {
     public let defaultTextAction: String
     public let defaultImageAction: String
     public let saveDirectoryPath: String?
+    public let allowPhoneBrowseHistory: Bool?
 
     public init(
         protocolVersion: Int = 1,
@@ -69,7 +70,8 @@ public struct LanSyncPingResponse: Codable, Sendable {
         allowAutoEnter: Bool,
         defaultTextAction: String,
         defaultImageAction: String,
-        saveDirectoryPath: String? = nil
+        saveDirectoryPath: String? = nil,
+        allowPhoneBrowseHistory: Bool? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.deviceId = deviceId
@@ -81,6 +83,88 @@ public struct LanSyncPingResponse: Codable, Sendable {
         self.defaultTextAction = defaultTextAction
         self.defaultImageAction = defaultImageAction
         self.saveDirectoryPath = saveDirectoryPath
+        self.allowPhoneBrowseHistory = allowPhoneBrowseHistory
+    }
+}
+
+public enum LanSyncOutboundKind: String, Codable, Sendable {
+    case text
+    case link
+    case image
+    case file
+}
+
+public struct LanSyncOutboundItem: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public let kind: LanSyncOutboundKind
+    public let text: String?
+    public let preview: String
+    public let filename: String?
+    public let mimeType: String
+    public let byteSize: Int
+    public let imageWidth: Int?
+    public let imageHeight: Int?
+    public let downloadPath: String?
+    public let sourceApp: String?
+    public let createdAtMs: Int64
+    public let autoCopy: Bool
+
+    public init(
+        id: String,
+        kind: LanSyncOutboundKind,
+        text: String? = nil,
+        preview: String,
+        filename: String? = nil,
+        mimeType: String,
+        byteSize: Int,
+        imageWidth: Int? = nil,
+        imageHeight: Int? = nil,
+        downloadPath: String? = nil,
+        sourceApp: String? = nil,
+        createdAtMs: Int64,
+        autoCopy: Bool = true
+    ) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.preview = preview
+        self.filename = filename
+        self.mimeType = mimeType
+        self.byteSize = byteSize
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+        self.downloadPath = downloadPath
+        self.sourceApp = sourceApp
+        self.createdAtMs = createdAtMs
+        self.autoCopy = autoCopy
+    }
+}
+
+public struct LanSyncInboxResponse: Codable, Sendable {
+    public let items: [LanSyncOutboundItem]
+
+    public init(items: [LanSyncOutboundItem]) {
+        self.items = items
+    }
+}
+
+public struct LanSyncHistoryResponse: Codable, Sendable {
+    public let enabled: Bool
+    public let items: [LanSyncOutboundItem]
+
+    public init(enabled: Bool, items: [LanSyncOutboundItem]) {
+        self.enabled = enabled
+        self.items = items
+    }
+}
+
+public struct LanSyncWSPushEnvelope: Codable, Sendable {
+    public let type: String
+    public let item: LanSyncOutboundItem
+
+    public init(type: String = "push_item", item: LanSyncOutboundItem) {
+        self.type = type
+        self.item = item
     }
 }
 
@@ -398,6 +482,28 @@ public enum HTTPWireCodec {
         var header = "HTTP/1.1 \(statusCode) \(reasonPhrase)\r\n"
         header += "Content-Type: application/json; charset=utf-8\r\n"
         header += "Content-Length: \(body.count)\r\n"
+        header += "Connection: close\r\n"
+        header += "Cache-Control: no-store\r\n"
+        header += "\r\n"
+        var data = Data(header.utf8)
+        data.append(body)
+        return data
+    }
+
+    public static func buildBinaryResponse(
+        statusCode: Int,
+        reasonPhrase: String,
+        contentType: String,
+        filename: String?,
+        body: Data
+    ) -> Data {
+        var header = "HTTP/1.1 \(statusCode) \(reasonPhrase)\r\n"
+        header += "Content-Type: \(contentType)\r\n"
+        header += "Content-Length: \(body.count)\r\n"
+        if let filename, !filename.isEmpty {
+            let encoded = filename.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? filename
+            header += "Content-Disposition: attachment; filename*=UTF-8''\(encoded)\r\n"
+        }
         header += "Connection: close\r\n"
         header += "Cache-Control: no-store\r\n"
         header += "\r\n"

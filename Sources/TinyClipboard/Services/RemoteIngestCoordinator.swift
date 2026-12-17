@@ -10,6 +10,14 @@ import UniformTypeIdentifiers
 @MainActor
 public final class RemoteIngestCoordinator {
     private nonisolated static let remoteSourceBundleID = "com.clipo.remote"
+    private static let maxOutboundInboxItems = 30
+    private nonisolated static let maxOutboundBlobBytes = 100 * 1024 * 1024
+
+    private struct OutboundRecord {
+        let item: LanSyncOutboundItem
+        let localFileURL: URL?
+        let isSecurityScoped: Bool
+    }
 
     private let settings: AppSettings
     private let database: DatabaseManager
@@ -21,6 +29,7 @@ public final class RemoteIngestCoordinator {
     private let server: LanSyncServer
     private let hudController = RemoteDeliveryHUDController()
     private let ioQueue = DispatchQueue(label: "com.clipo.remote.ingest", qos: .userInitiated)
+    private var outboundRecords: [OutboundRecord] = []
 
     public init(
         settings: AppSettings,
@@ -67,7 +76,8 @@ public final class RemoteIngestCoordinator {
                 allowAutoEnter: self.settings.effectiveLanSyncAllowAutoEnter,
                 defaultTextAction: self.settings.effectiveLanSyncTextAction.rawValue,
                 defaultImageAction: self.settings.effectiveLanSyncImageAction.rawValue,
-                saveDirectoryPath: self.settings.lanSyncSaveDirectoryDisplayPath
+                saveDirectoryPath: self.settings.lanSyncSaveDirectoryDisplayPath,
+                allowPhoneBrowseHistory: self.settings.lanSyncAllowPhoneBrowseHistory
             )
         }
 
@@ -101,6 +111,340 @@ public final class RemoteIngestCoordinator {
                 requestedAction: requestedAction
             )
         }
+
+        server.onInboxRequest = { [weak self] in
+            guard let self else { return LanSyncInboxResponse(items: []) }
+            return LanSyncInboxResponse(items: self.outboundRecords.map(\.item))
+        }
+
+        server.onHistoryRequest = { [weak self] limit in
+            guard let self else { return LanSyncHistoryResponse(enabled: false, items: []) }
+            return await self.handleHistoryRequest(limit: limit)
+        }
+
+        server.onTransferBlobRequest = { [weak self] transferId in
+            guard let self else { return nil }
+            return await self.handleTransferBlobRequest(transferId: transferId)
+        }
+
+        server.onHistoryItemBlobRequest = { [weak self] itemId in
+            guard let self else { return nil }
+            return await self.handleHistoryItemBlobRequest(itemId: itemId)
+        }
+    }
+
+    // MARK: - Mac -> Phone Outbound Push & Browse
+
+    public func handleLocalClipboardCaptured(_ item: ClipboardItem) {
+        guard settings.lanSyncEnabled,
+              settings.lanSyncAutoPushMacCopies,
+              item.sourceBundleID != Self.remoteSourceBundleID else {
+            return
+        }
+        // Only auto-push when at least one phone is actively connected to avoid unnecessary clutter
+        guard !server.connectedDevices.isEmpty else { return }
+        _ = pushClipboardItemToPhone(item, autoCopy: true, showHUD: false)
+    }
+
+    @discardableResult
+    public func pushClipboardItemToPhone(
+        _ item: ClipboardItem,
+        autoCopy: Bool = true,
+        showHUD: Bool = true
+    ) -> (pushedCount: Int, queued: Bool) {
+        if !settings.lanSyncEnabled {
+            settings.lanSyncEnabled = true
+        }
+        guard let record = makeOutboundRecord(from: item, autoCopy: autoCopy) else {
+            return (0, false)
+        }
+        enqueueAndBroadcast(record: record, showHUD: showHUD)
+        return (server.connectedDevices.count, true)
+    }
+
+    @discardableResult
+    public func pushFileURLToPhone(_ fileURL: URL, showHUD: Bool = true) -> (pushedCount: Int, queued: Bool) {
+        if !settings.lanSyncEnabled {
+            settings.lanSyncEnabled = true
+        }
+        let filename = fileURL.lastPathComponent
+        let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        guard fileSize > 0, fileSize <= Self.maxOutboundBlobBytes else {
+            return (0, false)
+        }
+
+        let transferId = UUID().uuidString.lowercased()
+        let mime = Self.mimeType(for: fileURL)
+        let isImage = mime.hasPrefix("image/")
+        let outbound = LanSyncOutboundItem(
+            id: transferId,
+            kind: isImage ? .image : .file,
+            text: nil,
+            preview: filename,
+            filename: filename,
+            mimeType: mime,
+            byteSize: fileSize,
+            downloadPath: "/v1/transfers/\(transferId)/blob",
+            sourceApp: server.hostDisplayName,
+            createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
+            autoCopy: false
+        )
+        let record = OutboundRecord(item: outbound, localFileURL: fileURL, isSecurityScoped: false)
+        enqueueAndBroadcast(record: record, showHUD: showHUD)
+        return (server.connectedDevices.count, true)
+    }
+
+    private func enqueueAndBroadcast(record: OutboundRecord, showHUD: Bool) {
+        outboundRecords.insert(record, at: 0)
+        if outboundRecords.count > Self.maxOutboundInboxItems {
+            outboundRecords = Array(outboundRecords.prefix(Self.maxOutboundInboxItems))
+        }
+        let sentCount = server.broadcastWebSocketJSON(LanSyncWSPushEnvelope(item: record.item))
+        if showHUD && settings.lanSyncShowHUD {
+            let lang = settings.resolvedLanguage
+            let msg = sentCount > 0
+                ? L10n.format("sync.hud.sent_to_phone_live", language: lang, record.item.preview)
+                : L10n.format("sync.hud.sent_to_phone_queued", language: lang, record.item.preview)
+            hudController.show(message: msg, symbolName: "iphone.and.arrow.forward")
+        }
+    }
+
+    private func makeOutboundRecord(from item: ClipboardItem, autoCopy: Bool) -> OutboundRecord? {
+        let transferId = UUID().uuidString.lowercased()
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        switch item.type {
+        case .text, .link:
+            guard let text = item.textContent, !text.isEmpty else { return nil }
+            let preview = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+            let outbound = LanSyncOutboundItem(
+                id: transferId,
+                kind: item.type == .link ? .link : .text,
+                text: text,
+                preview: preview,
+                filename: nil,
+                mimeType: "text/plain; charset=utf-8",
+                byteSize: text.utf8.count,
+                downloadPath: nil,
+                sourceApp: item.sourceApp ?? server.hostDisplayName,
+                createdAtMs: nowMs,
+                autoCopy: autoCopy
+            )
+            return OutboundRecord(item: outbound, localFileURL: nil, isSecurityScoped: false)
+
+        case .image:
+            guard let url = imageStore.url(forRelativePath: item.imagePath),
+                  FileManager.default.fileExists(atPath: url.path) else {
+                return nil
+            }
+            let filename = "clipo_\(item.id.uuidString.prefix(8)).png"
+            let preview = (item.imageWidth != nil && item.imageHeight != nil)
+                ? "\(filename) (\(item.imageWidth!)×\(item.imageHeight!))"
+                : filename
+            let outbound = LanSyncOutboundItem(
+                id: transferId,
+                kind: .image,
+                text: nil,
+                preview: preview,
+                filename: filename,
+                mimeType: "image/png",
+                byteSize: item.byteSize,
+                imageWidth: item.imageWidth,
+                imageHeight: item.imageHeight,
+                downloadPath: "/v1/transfers/\(transferId)/blob",
+                sourceApp: item.sourceApp ?? server.hostDisplayName,
+                createdAtMs: nowMs,
+                autoCopy: false
+            )
+            return OutboundRecord(item: outbound, localFileURL: url, isSecurityScoped: false)
+
+        case .file:
+            guard let firstPath = item.fileURLs.first else { return nil }
+            let url = URL(fileURLWithPath: firstPath)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                return nil
+            }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? item.byteSize
+            guard size > 0, size <= Self.maxOutboundBlobBytes else { return nil }
+            let filename = url.lastPathComponent
+            let outbound = LanSyncOutboundItem(
+                id: transferId,
+                kind: .file,
+                text: nil,
+                preview: filename,
+                filename: filename,
+                mimeType: Self.mimeType(for: url),
+                byteSize: size,
+                downloadPath: "/v1/transfers/\(transferId)/blob",
+                sourceApp: item.sourceApp ?? server.hostDisplayName,
+                createdAtMs: nowMs,
+                autoCopy: false
+            )
+            return OutboundRecord(item: outbound, localFileURL: url, isSecurityScoped: false)
+        }
+    }
+
+    private func handleHistoryRequest(limit: Int) async -> LanSyncHistoryResponse {
+        guard settings.lanSyncAllowPhoneBrowseHistory else {
+            return LanSyncHistoryResponse(enabled: false, items: [])
+        }
+        let db = self.database
+        let imgStore = self.imageStore
+        let hostName = self.server.hostDisplayName
+
+        let mapped: [LanSyncOutboundItem] = await withCheckedContinuation { continuation in
+            ioQueue.async {
+                let rawItems = (try? db.fetchItems(query: "", filter: .all, limit: limit)) ?? []
+                var out: [LanSyncOutboundItem] = []
+                out.reserveCapacity(rawItems.count)
+
+                for item in rawItems {
+                    let idStr = item.id.uuidString
+                    let tsMs = Int64(item.lastUsedAt.timeIntervalSince1970 * 1000)
+
+                    switch item.type {
+                    case .text, .link:
+                        guard let text = item.textContent, !text.isEmpty else { continue }
+                        let preview = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+                        out.append(LanSyncOutboundItem(
+                            id: idStr,
+                            kind: item.type == .link ? .link : .text,
+                            text: text,
+                            preview: preview,
+                            filename: nil,
+                            mimeType: "text/plain; charset=utf-8",
+                            byteSize: item.byteSize,
+                            downloadPath: nil,
+                            sourceApp: item.sourceApp ?? hostName,
+                            createdAtMs: tsMs,
+                            autoCopy: false
+                        ))
+
+                    case .image:
+                        guard let url = imgStore.url(forRelativePath: item.imagePath),
+                              FileManager.default.fileExists(atPath: url.path) else {
+                            continue
+                        }
+                        let filename = "clipo_\(idStr.prefix(8)).png"
+                        let preview = (item.imageWidth != nil && item.imageHeight != nil)
+                            ? "图片 \(item.imageWidth!)×\(item.imageHeight!)"
+                            : "图片"
+                        out.append(LanSyncOutboundItem(
+                            id: idStr,
+                            kind: .image,
+                            text: nil,
+                            preview: preview,
+                            filename: filename,
+                            mimeType: "image/png",
+                            byteSize: item.byteSize,
+                            imageWidth: item.imageWidth,
+                            imageHeight: item.imageHeight,
+                            downloadPath: "/v1/items/\(idStr)/blob",
+                            sourceApp: item.sourceApp ?? hostName,
+                            createdAtMs: tsMs,
+                            autoCopy: false
+                        ))
+
+                    case .file:
+                        guard let firstPath = item.fileURLs.first else { continue }
+                        let url = URL(fileURLWithPath: firstPath)
+                        var isDir: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                            continue
+                        }
+                        out.append(LanSyncOutboundItem(
+                            id: idStr,
+                            kind: .file,
+                            text: nil,
+                            preview: url.lastPathComponent,
+                            filename: url.lastPathComponent,
+                            mimeType: Self.mimeType(for: url),
+                            byteSize: item.byteSize,
+                            downloadPath: "/v1/items/\(idStr)/blob",
+                            sourceApp: item.sourceApp ?? hostName,
+                            createdAtMs: tsMs,
+                            autoCopy: false
+                        ))
+                    }
+                }
+                continuation.resume(returning: out)
+            }
+        }
+        return LanSyncHistoryResponse(enabled: true, items: mapped)
+    }
+
+    private func handleTransferBlobRequest(transferId: String) async -> (data: Data, contentType: String, filename: String)? {
+        guard let record = outboundRecords.first(where: { $0.item.id.caseInsensitiveCompare(transferId) == .orderedSame }),
+              let fileURL = record.localFileURL else {
+            return nil
+        }
+        let mime = record.item.mimeType
+        let filename = record.item.filename ?? fileURL.lastPathComponent
+        return await withCheckedContinuation { continuation in
+            ioQueue.async {
+                guard let data = try? Data(contentsOf: fileURL),
+                      data.count <= Self.maxOutboundBlobBytes else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: (data, mime, filename))
+            }
+        }
+    }
+
+    private func handleHistoryItemBlobRequest(itemId: String) async -> (data: Data, contentType: String, filename: String)? {
+        guard settings.lanSyncAllowPhoneBrowseHistory else { return nil }
+        let db = self.database
+        let imgStore = self.imageStore
+
+        return await withCheckedContinuation { continuation in
+            ioQueue.async {
+                let rawItems = (try? db.fetchItems(query: "", filter: .all, limit: 60)) ?? []
+                guard let matched = rawItems.first(where: { $0.id.uuidString.caseInsensitiveCompare(itemId) == .orderedSame }) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                switch matched.type {
+                case .image:
+                    guard let url = imgStore.url(forRelativePath: matched.imagePath),
+                          let data = try? Data(contentsOf: url),
+                          data.count <= Self.maxOutboundBlobBytes else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let fname = "clipo_\(matched.id.uuidString.prefix(8)).png"
+                    continuation.resume(returning: (data, "image/png", fname))
+
+                case .file:
+                    guard let firstPath = matched.fileURLs.first else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let url = URL(fileURLWithPath: firstPath)
+                    var isDir: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+                          !isDir.boolValue,
+                          let data = try? Data(contentsOf: url),
+                          data.count <= Self.maxOutboundBlobBytes else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: (data, Self.mimeType(for: url), url.lastPathComponent))
+
+                case .text, .link:
+                    continuation.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func mimeType(for url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        if !ext.isEmpty, let utType = UTType(filenameExtension: ext), let mime = utType.preferredMIMEType {
+            return mime
+        }
+        return "application/octet-stream"
     }
 
     private func handleIncomingText(_ request: LanSyncTextRequest) async -> LanSyncResultResponse {

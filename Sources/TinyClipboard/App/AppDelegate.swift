@@ -14,6 +14,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var toggleOrbFloatsMenuItem: NSMenuItem?
     private var closeFloatsMenuItem: NSMenuItem?
     private var lanSyncMenuItem: NSMenuItem?
+    private var sendFileToPhoneMenuItem: NSMenuItem?
+    private var sendClipboardToPhoneMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
     private var settingsMenuItem: NSMenuItem?
     private var clearMenuItem: NSMenuItem?
@@ -135,6 +137,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
             monitor.onItemCaptured = { [weak self] capturedItem in
                 self?.store.ingestLiveItem(capturedItem)
+                self?.remoteIngestCoordinator.handleLocalClipboardCaptured(capturedItem)
             }
 
             self.lanSyncServer = LanSyncServer(settings: settings)
@@ -180,6 +183,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onFloatItem = { [weak self] item in
             guard let self else { return }
             self.floatingCardManager.float(item: item, avoidFrame: self.panelController.currentFrame)
+        }
+        store.onSendItemToPhone = { [weak self] item in
+            self?.remoteIngestCoordinator.pushClipboardItemToPhone(item, autoCopy: true, showHUD: true)
         }
         store.onSelfPasteboardWrite = { [weak self] changeCount in
             self?.monitor.markSelfWrite(changeCount: changeCount)
@@ -250,6 +256,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(lanSyncItem)
         self.lanSyncMenuItem = lanSyncItem
 
+        let sendClipItem = NSMenuItem(title: "", action: #selector(sendCurrentClipboardToPhoneAction), keyEquivalent: "")
+        sendClipItem.target = self
+        sendClipItem.isHidden = true
+        menu.addItem(sendClipItem)
+        self.sendClipboardToPhoneMenuItem = sendClipItem
+
+        let sendFileItem = NSMenuItem(title: "", action: #selector(sendFilesToPhoneAction), keyEquivalent: "")
+        sendFileItem.target = self
+        sendFileItem.isHidden = true
+        menu.addItem(sendFileItem)
+        self.sendFileToPhoneMenuItem = sendFileItem
+
         menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(title: "", action: #selector(openSettingsAction), keyEquivalent: ",")
@@ -299,6 +317,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             lanSyncMenuItem?.title = L10n.string("menu.lan_sync_off", language: lang)
         }
+        sendClipboardToPhoneMenuItem?.title = L10n.string("menu.send_clipboard_to_phone", language: lang)
+        sendClipboardToPhoneMenuItem?.isHidden = !settings.lanSyncEnabled
+        sendFileToPhoneMenuItem?.title = L10n.string("menu.send_file_to_phone", language: lang)
+        sendFileToPhoneMenuItem?.isHidden = !settings.lanSyncEnabled
         settingsMenuItem?.title = L10n.string("menu.settings", language: lang)
         clearMenuItem?.title = L10n.string("menu.clear_unpinned", language: lang)
         quitMenuItem?.title = L10n.string("menu.quit", language: lang)
@@ -418,6 +440,37 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleLanSyncAction() {
         settings.lanSyncEnabled.toggle()
+    }
+
+    @objc private func sendCurrentClipboardToPhoneAction() {
+        if let latest = store.items.first {
+            remoteIngestCoordinator.pushClipboardItemToPhone(latest, autoCopy: true, showHUD: true)
+            return
+        }
+        if let raw = NSPasteboard.general.string(forType: .string), !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let item = ClipboardItem(
+                contentHash: ContentHasher.sha256(string: raw, prefix: "text"),
+                type: ContentHasher.isWebURL(raw) ? .link : .text,
+                textContent: raw,
+                sourceApp: "Mac",
+                byteSize: raw.utf8.count
+            )
+            remoteIngestCoordinator.pushClipboardItemToPhone(item, autoCopy: true, showHUD: true)
+        }
+    }
+
+    @objc private func sendFilesToPhoneAction() {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.title = L10n.string("menu.send_file_to_phone_title", language: settings.resolvedLanguage)
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                remoteIngestCoordinator.pushFileURLToPhone(url, showHUD: true)
+            }
+        }
     }
 
     @objc private func openSettingsAction() {

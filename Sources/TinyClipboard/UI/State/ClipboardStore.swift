@@ -73,6 +73,7 @@ public final class ClipboardStore: ObservableObject {
     public var onHidePanel: ((Bool) -> Void)?
     public var onOpenSettings: (() -> Void)?
     public var onFloatItem: ((ClipboardItem) -> Void)?
+    public var onSendItemToPhone: ((ClipboardItem) -> Void)?
     public var onSelfPasteboardWrite: ((Int) -> Void)?
     public var onWillDispatchAutoPaste: (() -> Void)?
     public var getPreviousApp: (() -> NSRunningApplication?)?
@@ -359,6 +360,13 @@ public final class ClipboardStore: ObservableObject {
         isActionMenuOpen = false
         onFloatItem?(target)
         showToast(t("toast.floated"))
+    }
+
+    public func sendItemToPhone(_ item: ClipboardItem? = nil) {
+        guard let target = item ?? selectedItem else { return }
+        isActionMenuOpen = false
+        onSendItemToPhone?(target)
+        showToast(t("toast.sent_to_phone"))
     }
 
     /// Pastes directly from a non-activating desktop floating card into whichever app currently owns focus,
@@ -689,6 +697,16 @@ public final class ClipboardStore: ObservableObject {
         ) { [weak self] in
             self?.copyKeepOpen(item)
         })
+
+        if settings.lanSyncEnabled {
+            actions.append(QuickActionItem(
+                id: "send_to_phone",
+                title: t("actions.send_to_phone"),
+                symbolName: "iphone.and.arrow.forward"
+            ) { [weak self] in
+                self?.sendItemToPhone(item)
+            })
+        }
 
         if item.type == .text || item.type == .link || item.type == .file {
             actions.append(QuickActionItem(

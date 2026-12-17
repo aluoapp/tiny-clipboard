@@ -342,7 +342,19 @@ public enum L10n {
             "settings.sync.open_folder": "Open",
             "settings.sync.reset_folder": "Default",
             "settings.sync.choose_folder_title": "Choose a folder to save files and images from your phone",
-            "settings.sync.save_images_toggle": "Also save received images as PNG files in this folder"
+            "settings.sync.save_images_toggle": "Also save received images as PNG files in this folder",
+            "settings.sync.section_mac_to_phone": "Mac → Phone Transfer",
+            "settings.sync.allow_browse_history": "Allow paired phone to view recent 20 Mac clipboard items",
+            "settings.sync.auto_push_copies": "Auto-push new Mac copies to online phone",
+            "settings.sync.mac_to_phone_tip": "You can also right-click any item in Clipo or use the menu bar to send text, images, or files directly to your phone.",
+            "actions.send_to_phone": "Send to Phone",
+            "context.send_to_phone": "Send to Phone",
+            "toast.sent_to_phone": "Sent to phone ✓",
+            "menu.send_clipboard_to_phone": "Send Current Clipboard to Phone",
+            "menu.send_file_to_phone": "Send File to Phone...",
+            "menu.send_file_to_phone_title": "Choose files to send to your paired phone",
+            "sync.hud.sent_to_phone_live": "Sent to phone: %@",
+            "sync.hud.sent_to_phone_queued": "Queued for phone (ready on open): %@"
         ],
         .zhHans: [
             "language.system": "跟随系统",
@@ -589,7 +601,19 @@ public enum L10n {
             "settings.sync.open_folder": "打开",
             "settings.sync.reset_folder": "恢复默认",
             "settings.sync.choose_folder_title": "选择保存手机文件和图片的目录",
-            "settings.sync.save_images_toggle": "收到图片时同时保存到上述目录"
+            "settings.sync.save_images_toggle": "收到图片时同时保存到上述目录",
+            "settings.sync.section_mac_to_phone": "电脑发往手机（双向传输）",
+            "settings.sync.allow_browse_history": "允许已配对手机查看 Mac 最近 20 条剪贴板历史",
+            "settings.sync.auto_push_copies": "Mac 新复制内容时自动推送到在线手机",
+            "settings.sync.mac_to_phone_tip": "也可以在 Clipo 列表右键任意条目、或在顶部菜单栏选择「发送文件到手机」，随时主动发送给手机。",
+            "actions.send_to_phone": "发送到手机",
+            "context.send_to_phone": "发送到手机",
+            "toast.sent_to_phone": "已发送到手机 ✓",
+            "menu.send_clipboard_to_phone": "发送当前剪贴板到手机",
+            "menu.send_file_to_phone": "发送文件到手机...",
+            "menu.send_file_to_phone_title": "选择要发送到手机的文件",
+            "sync.hud.sent_to_phone_live": "已发送到手机：%@",
+            "sync.hud.sent_to_phone_queued": "已放入手机待收队列（打开即收）：%@"
         ],
         .zhHant: [
             "language.system": "跟隨系統",
@@ -836,7 +860,19 @@ public enum L10n {
             "settings.sync.open_folder": "開啟",
             "settings.sync.reset_folder": "恢復預設",
             "settings.sync.choose_folder_title": "選擇儲存手機檔案與圖片的目錄",
-            "settings.sync.save_images_toggle": "收到圖片時同時儲存到上述目錄"
+            "settings.sync.save_images_toggle": "收到圖片時同時儲存到上述目錄",
+            "settings.sync.section_mac_to_phone": "電腦傳往手機（雙向傳輸）",
+            "settings.sync.allow_browse_history": "允許已配對手機檢視 Mac 最近 20 筆剪貼簿歷史",
+            "settings.sync.auto_push_copies": "Mac 新複製內容時自動推送到在線手機",
+            "settings.sync.mac_to_phone_tip": "也可在 Clipo 列表右鍵任意項目或於選單列選擇「傳送檔案到手機」。",
+            "actions.send_to_phone": "傳送到手機",
+            "context.send_to_phone": "傳送到手機",
+            "toast.sent_to_phone": "已傳送到手機 ✓",
+            "menu.send_clipboard_to_phone": "傳送目前剪貼簿到手機",
+            "menu.send_file_to_phone": "傳送檔案到手機...",
+            "menu.send_file_to_phone_title": "選擇要傳送到手機的檔案",
+            "sync.hud.sent_to_phone_live": "已傳送到手機：%@",
+            "sync.hud.sent_to_phone_queued": "已放入待收佇列（開啟即收）：%@"
         ],
         .ja: [
             "language.system": "システムに従う",
@@ -1083,7 +1119,19 @@ public enum L10n {
             "settings.sync.open_folder": "開く",
             "settings.sync.reset_folder": "デフォルト",
             "settings.sync.choose_folder_title": "スマホから受信したファイルと画像の保存先を選択",
-            "settings.sync.save_images_toggle": "受信した画像もこのフォルダへ PNG として保存"
+            "settings.sync.save_images_toggle": "受信した画像もこのフォルダへ PNG として保存",
+            "settings.sync.section_mac_to_phone": "Mac → スマホ送信（双方向）",
+            "settings.sync.allow_browse_history": "ペア済みスマホから Mac の最新 20 件の履歴閲覧を許可",
+            "settings.sync.auto_push_copies": "Mac の新規コピーをオンラインのスマホへ自動送信",
+            "settings.sync.mac_to_phone_tip": "Clipo 履歴の右クリックやメニューバーからファイル・テキストをいつでもスマホへ送信できます。",
+            "actions.send_to_phone": "スマホへ送信",
+            "context.send_to_phone": "スマホへ送信",
+            "toast.sent_to_phone": "スマホへ送信しました ✓",
+            "menu.send_clipboard_to_phone": "現在のクリップボードをスマホへ送信",
+            "menu.send_file_to_phone": "ファイルをスマホへ送信...",
+            "menu.send_file_to_phone_title": "スマホへ送信するファイルを選択",
+            "sync.hud.sent_to_phone_live": "スマホへ送信: %@",
+            "sync.hud.sent_to_phone_queued": "スマホ待機キューに追加: %@"
         ]
     ]
 }

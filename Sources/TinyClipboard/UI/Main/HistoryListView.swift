@@ -115,6 +115,11 @@ struct HistoryListView: View {
                 store.paste(item: item, forceCopyOnly: true)
             }
             Divider()
+            if store.settings.lanSyncEnabled {
+                Button(store.t("context.send_to_phone")) {
+                    store.sendItemToPhone(item)
+                }
+            }
             Button(store.t("context.float_desktop")) {
                 store.floatItem(item)
             }

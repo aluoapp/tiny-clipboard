@@ -31,11 +31,16 @@ public final class LanSyncServer: ObservableObject {
     public var onTextReceived: ((LanSyncTextRequest) async -> LanSyncResultResponse)?
     public var onImageReceived: ((Data, String?, String, RemoteRequestedAction?) async -> LanSyncResultResponse)?
     public var onFileReceived: ((Data, String?, String, RemoteRequestedAction?) async -> LanSyncResultResponse)?
+    public var onInboxRequest: (() -> LanSyncInboxResponse)?
+    public var onHistoryRequest: ((Int) async -> LanSyncHistoryResponse)?
+    public var onTransferBlobRequest: ((String) async -> (data: Data, contentType: String, filename: String)?)?
+    public var onHistoryItemBlobRequest: ((String) async -> (data: Data, contentType: String, filename: String)?)?
 
     private let settings: AppSettings
     private let queue = DispatchQueue(label: "com.clipo.lansync.server", qos: .userInitiated)
     private var listener: NWListener?
     private var activeConnections: [String: ClientConnectionContext] = [:]
+    private var webSocketConnections: [String: ClientConnectionContext] = [:]
 
     public init(settings: AppSettings) {
         self.settings = settings
@@ -136,6 +141,7 @@ public final class LanSyncServer: ObservableObject {
 
         let contexts = activeConnections.values
         activeConnections.removeAll()
+        webSocketConnections.removeAll()
         for ctx in contexts {
             ctx.connection.cancel()
         }
@@ -146,10 +152,23 @@ public final class LanSyncServer: ObservableObject {
     public func disconnectAllClients() {
         let contexts = activeConnections.values
         activeConnections.removeAll()
+        webSocketConnections.removeAll()
         for ctx in contexts {
             ctx.connection.cancel()
         }
         connectedDevices.removeAll()
+    }
+
+    /// Broadcasts a JSON envelope to all currently connected WebSocket clients (Mac -> Phone real-time push).
+    @discardableResult
+    public func broadcastWebSocketJSON<T: Encodable>(_ payload: T) -> Int {
+        guard let data = try? JSONEncoder().encode(payload) else { return 0 }
+        let frame = WebSocketFrameCodec.encodeServerFrame(opcode: .text, payload: data)
+        let targets = Array(webSocketConnections.values)
+        for ctx in targets {
+            ctx.connection.send(content: frame, completion: .contentProcessed { _ in })
+        }
+        return targets.count
     }
 
     public func recordDeliverySummary(_ summary: String) {
@@ -266,13 +285,15 @@ public final class LanSyncServer: ObservableObject {
 
     private func removeConnection(id: String) {
         activeConnections.removeValue(forKey: id)
+        webSocketConnections.removeValue(forKey: id)
         connectedDevices.removeAll { $0.id == id }
     }
 
-    private func registerWebSocketClient(id: String, name: String, address: String) {
-        connectedDevices.removeAll { $0.id == id }
+    private func registerWebSocketClient(ctx: ClientConnectionContext, name: String) {
+        webSocketConnections[ctx.id] = ctx
+        connectedDevices.removeAll { $0.id == ctx.id }
         connectedDevices.append(
-            ConnectedRemoteDevice(id: id, name: name, address: address, connectedAt: Date())
+            ConnectedRemoteDevice(id: ctx.id, name: name, address: ctx.remoteAddress, connectedAt: Date())
         )
     }
 
@@ -348,7 +369,7 @@ public final class LanSyncServer: ObservableObject {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let displayName = (deviceName?.isEmpty == false) ? deviceName! : (request.headers["x-device-name"] ?? "Phone")
 
-            registerWebSocketClient(id: ctx.id, name: displayName, address: ctx.remoteAddress)
+            registerWebSocketClient(ctx: ctx, name: displayName)
 
             ctx.buffer.removeAll()
             ctx.connection.send(content: upgradeResponse, completion: .contentProcessed { [weak self] error in
@@ -456,7 +477,48 @@ public final class LanSyncServer: ObservableObject {
                 payload: result
             )
 
+        case ("GET", "/v1/inbox"):
+            let inbox = onInboxRequest?() ?? LanSyncInboxResponse(items: [])
+            sendJSONAndClose(connection: ctx.connection, statusCode: 200, reason: "OK", payload: inbox)
+
+        case ("GET", "/v1/history"):
+            let requestedLimit = Int(request.queryItems["limit"] ?? "20") ?? 20
+            let clamped = min(max(requestedLimit, 1), 30)
+            let history = await (onHistoryRequest?(clamped) ?? LanSyncHistoryResponse(enabled: false, items: []))
+            sendJSONAndClose(connection: ctx.connection, statusCode: 200, reason: "OK", payload: history)
+
         default:
+            if request.method == "GET",
+               request.path.hasPrefix("/v1/transfers/"),
+               request.path.hasSuffix("/blob") {
+                let startIdx = request.path.index(request.path.startIndex, offsetBy: "/v1/transfers/".count)
+                let endIdx = request.path.index(request.path.endIndex, offsetBy: -"/blob".count)
+                let transferId = String(request.path[startIdx..<endIdx])
+                if let blob = await onTransferBlobRequest?(transferId) {
+                    sendBinaryAndClose(
+                        connection: ctx.connection,
+                        contentType: blob.contentType,
+                        filename: blob.filename,
+                        body: blob.data
+                    )
+                    return
+                }
+            } else if request.method == "GET",
+                      request.path.hasPrefix("/v1/items/"),
+                      request.path.hasSuffix("/blob") {
+                let startIdx = request.path.index(request.path.startIndex, offsetBy: "/v1/items/".count)
+                let endIdx = request.path.index(request.path.endIndex, offsetBy: -"/blob".count)
+                let itemId = String(request.path[startIdx..<endIdx])
+                if let blob = await onHistoryItemBlobRequest?(itemId) {
+                    sendBinaryAndClose(
+                        connection: ctx.connection,
+                        contentType: blob.contentType,
+                        filename: blob.filename,
+                        body: blob.data
+                    )
+                    return
+                }
+            }
             sendJSONAndClose(
                 connection: ctx.connection,
                 statusCode: 404,
@@ -518,6 +580,24 @@ public final class LanSyncServer: ObservableObject {
         let rawResponse = HTTPWireCodec.buildJSONResponse(
             statusCode: statusCode,
             reasonPhrase: reason,
+            body: body
+        )
+        connection.send(content: rawResponse, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private nonisolated func sendBinaryAndClose(
+        connection: NWConnection,
+        contentType: String,
+        filename: String?,
+        body: Data
+    ) {
+        let rawResponse = HTTPWireCodec.buildBinaryResponse(
+            statusCode: 200,
+            reasonPhrase: "OK",
+            contentType: contentType,
+            filename: filename,
             body: body
         )
         connection.send(content: rawResponse, completion: .contentProcessed { _ in

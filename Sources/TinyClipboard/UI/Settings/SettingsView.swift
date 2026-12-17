@@ -763,6 +763,28 @@ struct SettingsView: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.primary.opacity(0.04))
                 )
+
+                // Mac -> Phone Reverse Transfer Card
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(t("settings.sync.section_mac_to_phone"))
+                        .font(.system(size: 12.5, weight: .semibold))
+
+                    Toggle(t("settings.sync.allow_browse_history"), isOn: $settings.lanSyncAllowPhoneBrowseHistory)
+                        .font(.system(size: 12.5))
+
+                    Toggle(t("settings.sync.auto_push_copies"), isOn: $settings.lanSyncAutoPushMacCopies)
+                        .font(.system(size: 12.5))
+
+                    Text(t("settings.sync.mac_to_phone_tip"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                )
             }
             .padding(.top, 4)
             .padding(.bottom, 8)
