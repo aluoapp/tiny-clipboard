@@ -23,8 +23,8 @@ public final class FloatingCardPanel: NSPanel {
         // rather than moving the window. The top titlebar explicitly calls performDrag(with:).
         isMovableByWindowBackground = false
         animationBehavior = .utilityWindow
-        minSize = NSSize(width: 200, height: 112)
-        maxSize = NSSize(width: 720, height: 600)
+        minSize = NSSize(width: 210, height: 112)
+        maxSize = NSSize(width: 820, height: 680)
     }
 
     public override var canBecomeKey: Bool { false }

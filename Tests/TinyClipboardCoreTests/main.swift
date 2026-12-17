@@ -448,6 +448,23 @@ runTest("AppSettings UserDefaults 持久化与快捷键格式化") {
     defaults.set(Int(HotkeyConfig.cmdMask), forKey: "tc.hotkeyModifiers")
     let healed = AppSettings(defaults: defaults)
     try check(healed.hotkey == .default, "Corrupted Cmd+V in UserDefaults should auto-heal to Option+V")
+
+    // Floating card palette & size preset persistence + swatch validation
+    try check(s1.floatingCardPalette == .morandi, "Default floating card palette should be .morandi")
+    try check(s1.floatingCardSizePreset == .auto, "Default floating card size should be .auto")
+    s1.floatingCardPalette = .campusPastel
+    s1.floatingCardSizePreset = .medium
+    let s4 = AppSettings(defaults: defaults)
+    try check(s4.floatingCardPalette == .campusPastel, "floatingCardPalette did not persist")
+    try check(s4.floatingCardSizePreset == .medium, "floatingCardSizePreset did not persist")
+    for palette in FloatingCardPalette.allCases where palette != .minimal {
+        try check(palette.swatches.count >= 6, "Palette \(palette) should have at least 6 swatches")
+        for swatch in palette.swatches {
+            try check(swatch.backgroundHex.hasPrefix("#") && swatch.backgroundHex.count == 7, "Invalid bg hex \(swatch.backgroundHex)")
+            try check(swatch.foregroundHex.hasPrefix("#") && swatch.foregroundHex.count == 7, "Invalid fg hex \(swatch.foregroundHex)")
+        }
+        try check(palette.swatch(at: 0) == palette.swatch(at: palette.swatches.count), "Swatch cycling should wrap cleanly")
+    }
 }
 
 // 11. 4-language Localization completeness & formatting
@@ -455,7 +472,11 @@ runTest("四语言 (EN / 简中 / 繁中 / 日本語) 完整翻译与时间格�
     let sampleKeys = [
         "search.placeholder", "list.pinned", "list.recent",
         "settings.window_title", "settings.language.label",
-        "menu.open", "menu.quit", "toast.pinned", "footer.settings"
+        "menu.open", "menu.quit", "toast.pinned", "footer.settings",
+        "settings.tab.floating", "float.palette.morandi.title",
+        "float.palette.business.title", "float.palette.campusVivid.title",
+        "float.palette.campusPastel.title", "float.menu.uniform_all",
+        "float.menu.arrange_all", "menu.uniform_arrange_floats"
     ]
     let langs: [ResolvedLanguage] = [.en, .zhHans, .zhHant, .ja]
     for lang in langs {

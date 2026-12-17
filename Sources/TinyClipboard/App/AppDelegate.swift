@@ -10,6 +10,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private var openMenuItem: NSMenuItem?
+    private var uniformArrangeFloatsMenuItem: NSMenuItem?
     private var closeFloatsMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
     private var settingsMenuItem: NSMenuItem?
@@ -201,6 +202,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(openItem)
         self.openMenuItem = openItem
 
+        let uniformArrangeItem = NSMenuItem(title: "", action: #selector(uniformArrangeFloatsAction), keyEquivalent: "")
+        uniformArrangeItem.target = self
+        uniformArrangeItem.isHidden = true
+        menu.addItem(uniformArrangeItem)
+        self.uniformArrangeFloatsMenuItem = uniformArrangeItem
+
         let closeFloatsItem = NSMenuItem(title: "", action: #selector(closeAllFloatsAction), keyEquivalent: "")
         closeFloatsItem.target = self
         closeFloatsItem.isHidden = true
@@ -240,6 +247,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let lang = settings.resolvedLanguage
         openMenuItem?.title = L10n.format("menu.open", language: lang, settings.hotkey.displayString)
         let floatCount = floatingCardManager?.openCount ?? 0
+        uniformArrangeFloatsMenuItem?.title = L10n.string("menu.uniform_arrange_floats", language: lang)
+        uniformArrangeFloatsMenuItem?.isHidden = (floatCount == 0)
         closeFloatsMenuItem?.title = L10n.format("menu.close_floats", language: lang, floatCount)
         closeFloatsMenuItem?.isHidden = (floatCount == 0)
         pauseMenuItem?.title = L10n.string(
@@ -322,6 +331,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController.toggle()
     }
 
+    @objc private func uniformArrangeFloatsAction() {
+        floatingCardManager.uniformAndArrangeAll()
+    }
+
     @objc private func closeAllFloatsAction() {
         floatingCardManager.closeAll()
     }
@@ -359,6 +372,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onLaunchAtLoginChanged: { [weak self] enabled in
                 self?.launchAtLoginService.setEnabled(enabled)
+            },
+            onUniformAllFloats: { [weak self] in
+                self?.floatingCardManager.uniformAllCardsToPreset()
+            },
+            onArrangeAllFloats: { [weak self] in
+                self?.floatingCardManager.arrangeAllCards(uniformSize: nil)
             }
         )
     }

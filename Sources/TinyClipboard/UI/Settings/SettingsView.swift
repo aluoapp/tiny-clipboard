@@ -74,6 +74,8 @@ struct SettingsView: View {
     let onHotkeyChanged: (HotkeyConfig) -> Bool
     let onHotkeyRecordingChanged: (Bool) -> Void
     let onLaunchAtLoginChanged: (Bool) -> Void
+    let onUniformAllFloats: () -> Void
+    let onArrangeAllFloats: () -> Void
 
     private var lang: ResolvedLanguage { settings.resolvedLanguage }
     private func t(_ key: String) -> String { L10n.string(key, language: lang) }
@@ -86,6 +88,9 @@ struct SettingsView: View {
                 generalTab
                     .tabItem { Label(t("settings.tab.general"), systemImage: "gearshape") }
 
+                floatingTab
+                    .tabItem { Label(t("settings.tab.floating"), systemImage: "pip.enter") }
+
                 storageTab
                     .tabItem { Label(t("settings.tab.storage"), systemImage: "internaldrive") }
 
@@ -94,7 +99,7 @@ struct SettingsView: View {
             }
             .padding(14)
         }
-        .frame(width: 520, height: 470)
+        .frame(width: 540, height: 500)
         .onAppear {
             store.refreshStatus()
         }
@@ -299,6 +304,109 @@ struct SettingsView: View {
             viewModel.hotkeyAppliedBanner = nil
             viewModel.hotkeyError = L10n.format("settings.hotkey.conflict", language: lang, newConfig.displayString)
         }
+    }
+
+    // MARK: - Floating Cards
+
+    private var floatingTab: some View {
+        Form {
+            Section(t("settings.section.float_palette")) {
+                VStack(spacing: 6) {
+                    ForEach(FloatingCardPalette.allCases) { palette in
+                        paletteOptionRow(palette)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                Text(t("settings.float.tip"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Section(t("settings.section.float_size")) {
+                Picker(t("settings.float.default_size"), selection: $settings.floatingCardSizePreset) {
+                    ForEach(FloatingCardSizePreset.allCases) { preset in
+                        Text(preset.title(in: lang)).tag(preset)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                HStack(spacing: 8) {
+                    Button(t("settings.float.uniform_now")) {
+                        onUniformAllFloats()
+                    }
+                    .controlSize(.small)
+
+                    Button(t("settings.float.arrange_now")) {
+                        onArrangeAllFloats()
+                    }
+                    .controlSize(.small)
+
+                    Spacer()
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func paletteOptionRow(_ palette: FloatingCardPalette) -> some View {
+        let isSelected = settings.floatingCardPalette == palette
+        return Button {
+            settings.floatingCardPalette = palette
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.6))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(palette.title(in: lang))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(palette.subtitle(in: lang))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                HStack(spacing: 4) {
+                    if palette.swatches.isEmpty {
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.primary.opacity(0.10))
+                            .frame(width: 44, height: 14)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.22), lineWidth: 0.8)
+                            )
+                    } else {
+                        ForEach(Array(palette.swatches.prefix(6).enumerated()), id: \.offset) { _, swatch in
+                            let rgb = swatch.backgroundRGB
+                            Circle()
+                                .fill(Color(red: rgb.r, green: rgb.g, blue: rgb.b))
+                                .frame(width: 13, height: 13)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.6)
+                                )
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isSelected ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Storage

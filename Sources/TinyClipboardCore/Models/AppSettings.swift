@@ -129,6 +129,8 @@ public final class AppSettings: ObservableObject {
         static let singleClickToPaste = "tc.singleClickToPaste"
         static let isMonitoringPaused = "tc.isMonitoringPaused"
         static let launchAtLogin = "tc.launchAtLogin"
+        static let floatingCardPalette = "tc.floatingCardPalette"
+        static let floatingCardSizePreset = "tc.floatingCardSizePreset"
     }
 
     private let defaults: UserDefaults
@@ -178,6 +180,14 @@ public final class AppSettings: ObservableObject {
 
     @Published public var launchAtLogin: Bool {
         didSet { defaults.set(launchAtLogin, forKey: Keys.launchAtLogin) }
+    }
+
+    @Published public var floatingCardPalette: FloatingCardPalette {
+        didSet { defaults.set(floatingCardPalette.rawValue, forKey: Keys.floatingCardPalette) }
+    }
+
+    @Published public var floatingCardSizePreset: FloatingCardSizePreset {
+        didSet { defaults.set(floatingCardSizePreset.rawValue, forKey: Keys.floatingCardSizePreset) }
     }
 
     public var resolvedLanguage: ResolvedLanguage {
@@ -242,6 +252,20 @@ public final class AppSettings: ObservableObject {
         self.singleClickToPaste = defaults.bool(forKey: Keys.singleClickToPaste)
         self.isMonitoringPaused = defaults.bool(forKey: Keys.isMonitoringPaused)
         self.launchAtLogin = defaults.bool(forKey: Keys.launchAtLogin)
+
+        if let rawPalette = defaults.string(forKey: Keys.floatingCardPalette),
+           let parsedPalette = FloatingCardPalette(rawValue: rawPalette) {
+            self.floatingCardPalette = parsedPalette
+        } else {
+            self.floatingCardPalette = .morandi
+        }
+
+        if let rawSize = defaults.string(forKey: Keys.floatingCardSizePreset),
+           let parsedSize = FloatingCardSizePreset(rawValue: rawSize) {
+            self.floatingCardSizePreset = parsedSize
+        } else {
+            self.floatingCardSizePreset = .auto
+        }
     }
 
     public func addIgnoredBundleID(_ bundleID: String) {

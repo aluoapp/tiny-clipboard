@@ -85,6 +85,10 @@ struct DraggablePayloadOverlay: NSViewRepresentable {
     let onDoubleClick: () -> Void
     let onDropFallback: (NSPoint) -> Void
     let onCopy: () -> Void
+    let onCycleColor: () -> Void
+    let onResizePreset: (FloatingCardSizePreset) -> Void
+    let onUniformAllToThisSize: () -> Void
+    let onArrangeAll: () -> Void
     let onClose: () -> Void
     let onCloseAll: () -> Void
     let language: ResolvedLanguage
@@ -108,6 +112,10 @@ struct DraggablePayloadOverlay: NSViewRepresentable {
         view.onDoubleClick = onDoubleClick
         view.onDropFallback = onDropFallback
         view.onCopy = onCopy
+        view.onCycleColor = onCycleColor
+        view.onResizePreset = onResizePreset
+        view.onUniformAllToThisSize = onUniformAllToThisSize
+        view.onArrangeAll = onArrangeAll
         view.onClose = onClose
         view.onCloseAll = onCloseAll
         view.language = language
@@ -125,6 +133,10 @@ final class DraggablePayloadNSView: NSView, NSDraggingSource {
     var onDoubleClick: (() -> Void)?
     var onDropFallback: ((NSPoint) -> Void)?
     var onCopy: (() -> Void)?
+    var onCycleColor: (() -> Void)?
+    var onResizePreset: ((FloatingCardSizePreset) -> Void)?
+    var onUniformAllToThisSize: (() -> Void)?
+    var onArrangeAll: (() -> Void)?
     var onClose: (() -> Void)?
     var onCloseAll: (() -> Void)?
     var language: ResolvedLanguage = .en
@@ -200,15 +212,74 @@ final class DraggablePayloadNSView: NSView, NSDraggingSource {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
-        let copyTitle = L10n.string("context.copy_only", language: language)
-        let copyItem = NSMenuItem(title: copyTitle, action: #selector(handleContextCopy), keyEquivalent: "")
+
+        let copyItem = NSMenuItem(
+            title: L10n.string("context.copy_only", language: language),
+            action: #selector(handleContextCopy),
+            keyEquivalent: ""
+        )
         copyItem.target = self
         menu.addItem(copyItem)
 
+        let colorItem = NSMenuItem(
+            title: L10n.string("float.cycle_color", language: language),
+            action: #selector(handleContextCycleColor),
+            keyEquivalent: ""
+        )
+        colorItem.target = self
+        menu.addItem(colorItem)
+
         menu.addItem(.separator())
 
-        let closeTitle = L10n.string("float.close", language: language)
-        let closeItem = NSMenuItem(title: closeTitle, action: #selector(handleContextClose), keyEquivalent: "")
+        let sizeCompact = NSMenuItem(
+            title: L10n.string("float.menu.size_compact", language: language),
+            action: #selector(handleSizeCompact),
+            keyEquivalent: ""
+        )
+        sizeCompact.target = self
+        menu.addItem(sizeCompact)
+
+        let sizeMedium = NSMenuItem(
+            title: L10n.string("float.menu.size_medium", language: language),
+            action: #selector(handleSizeMedium),
+            keyEquivalent: ""
+        )
+        sizeMedium.target = self
+        menu.addItem(sizeMedium)
+
+        let sizeLarge = NSMenuItem(
+            title: L10n.string("float.menu.size_large", language: language),
+            action: #selector(handleSizeLarge),
+            keyEquivalent: ""
+        )
+        sizeLarge.target = self
+        menu.addItem(sizeLarge)
+
+        menu.addItem(.separator())
+
+        let uniformItem = NSMenuItem(
+            title: L10n.string("float.menu.uniform_all", language: language),
+            action: #selector(handleUniformAll),
+            keyEquivalent: ""
+        )
+        uniformItem.target = self
+        menu.addItem(uniformItem)
+
+        let arrangeItem = NSMenuItem(
+            title: L10n.string("float.menu.arrange_all", language: language),
+            action: #selector(handleArrangeAll),
+            keyEquivalent: ""
+        )
+        arrangeItem.target = self
+        menu.addItem(arrangeItem)
+
+        menu.addItem(.separator())
+
+        let closeItem = NSMenuItem(
+            title: L10n.string("float.close", language: language),
+            action: #selector(handleContextClose),
+            keyEquivalent: ""
+        )
         closeItem.target = self
         menu.addItem(closeItem)
 
@@ -221,6 +292,12 @@ final class DraggablePayloadNSView: NSView, NSDraggingSource {
     }
 
     @objc private func handleContextCopy() { onCopy?() }
+    @objc private func handleContextCycleColor() { onCycleColor?() }
+    @objc private func handleSizeCompact() { onResizePreset?(.compact) }
+    @objc private func handleSizeMedium() { onResizePreset?(.medium) }
+    @objc private func handleSizeLarge() { onResizePreset?(.large) }
+    @objc private func handleUniformAll() { onUniformAllToThisSize?() }
+    @objc private func handleArrangeAll() { onArrangeAll?() }
     @objc private func handleContextClose() { onClose?() }
     @objc private func handleContextCloseAll() { onCloseAll?() }
 
@@ -553,5 +630,115 @@ final class DraggablePayloadNSView: NSView, NSDraggingSource {
             )
             return true
         }
+    }
+}
+
+// MARK: - Bottom-Right Free Resize Corner Grip
+
+/// Tactile bottom-right corner grip that lets users freely drag-resize any floating card
+/// while keeping its top-left corner smoothly anchored (works on first click without activating app).
+struct CardResizeHandleView: NSViewRepresentable {
+    let toolTip: String
+
+    func makeNSView(context: Context) -> CardResizeHandleNSView {
+        let view = CardResizeHandleNSView()
+        view.toolTip = toolTip
+        return view
+    }
+
+    func updateNSView(_ nsView: CardResizeHandleNSView, context: Context) {
+        nsView.toolTip = toolTip
+    }
+}
+
+final class CardResizeHandleNSView: NSView {
+    private var startMouseScreen: NSPoint = .zero
+    private var startWindowFrame: NSRect = .zero
+    private var isHovered = false
+    private var isResizing = false
+    private var trackingAreaRef: NSTrackingArea?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        NSCursor.crosshair.set()
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        if !isResizing {
+            NSCursor.arrow.set()
+        }
+        needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else { return }
+        startMouseScreen = NSEvent.mouseLocation
+        startWindowFrame = window.frame
+        isResizing = true
+        NSCursor.crosshair.set()
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isResizing, let window else { return }
+        let current = NSEvent.mouseLocation
+        let dx = current.x - startMouseScreen.x
+        let dy = startMouseScreen.y - current.y // downward drag increases height
+
+        let minS = window.minSize
+        let maxS = window.maxSize
+        let newWidth = max(minS.width, min(maxS.width, round(startWindowFrame.width + dx)))
+        let newHeight = max(minS.height, min(maxS.height, round(startWindowFrame.height + dy)))
+
+        // Anchor top-left corner (maxY stays fixed while height changes)
+        let newOriginY = startWindowFrame.maxY - newHeight
+        let newFrame = NSRect(x: startWindowFrame.minX, y: newOriginY, width: newWidth, height: newHeight)
+        window.setFrame(newFrame, display: true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        isResizing = false
+        if !isHovered {
+            NSCursor.arrow.set()
+        }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let color = (isHovered || isResizing)
+            ? NSColor.controlAccentColor.withAlphaComponent(0.90)
+            : NSColor.tertiaryLabelColor.withAlphaComponent(0.70)
+        color.setStroke()
+
+        let path = NSBezierPath()
+        path.lineWidth = 1.25
+        path.lineCapStyle = .round
+
+        // Two crisp diagonal resize grip ticks in the bottom-right corner
+        let w = bounds.width
+        path.move(to: NSPoint(x: w - 10, y: 3))
+        path.line(to: NSPoint(x: w - 3, y: 10))
+        path.move(to: NSPoint(x: w - 6, y: 3))
+        path.line(to: NSPoint(x: w - 3, y: 6))
+        path.stroke()
     }
 }

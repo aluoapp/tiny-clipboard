@@ -16,7 +16,9 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         settings: AppSettings,
         onHotkeyChanged: @escaping (HotkeyConfig) -> Bool,
         onHotkeyRecordingChanged: @escaping (Bool) -> Void,
-        onLaunchAtLoginChanged: @escaping (Bool) -> Void
+        onLaunchAtLoginChanged: @escaping (Bool) -> Void,
+        onUniformAllFloats: @escaping () -> Void,
+        onArrangeAllFloats: @escaping () -> Void
     ) {
         if let window {
             window.title = L10n.string("settings.window_title", language: settings.resolvedLanguage)
@@ -34,12 +36,14 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             viewModel: vm,
             onHotkeyChanged: onHotkeyChanged,
             onHotkeyRecordingChanged: onHotkeyRecordingChanged,
-            onLaunchAtLoginChanged: onLaunchAtLoginChanged
+            onLaunchAtLoginChanged: onLaunchAtLoginChanged,
+            onUniformAllFloats: onUniformAllFloats,
+            onArrangeAllFloats: onArrangeAllFloats
         )
         let hostingController = NSHostingController(rootView: rootView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 470),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
