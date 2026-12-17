@@ -21,6 +21,7 @@ public final class FloatingCardManager {
 
     public var onCopyItem: ((ClipboardItem) -> Void)?
     public var onDoubleClickItem: ((ClipboardItem) -> Void)?
+    public var onDropFallbackItem: ((ClipboardItem, NSPoint) -> Void)?
     public var onCountChanged: ((Int) -> Void)?
 
     public var openCount: Int { entries.count }
@@ -72,6 +73,9 @@ public final class FloatingCardManager {
             },
             onDoubleClick: { [weak self] in
                 self?.onDoubleClickItem?(item)
+            },
+            onDropFallback: { [weak self] mouseLocation in
+                self?.onDropFallbackItem?(item, mouseLocation)
             },
             onClose: { [weak self] in
                 self?.close(id: item.id)

@@ -115,6 +115,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self.floatingCardManager.onDoubleClickItem = { [weak self] item in
                 self?.store.pasteFromFloatingCard(item)
             }
+            self.floatingCardManager.onDropFallbackItem = { [weak self] item, mouseLocation in
+                self?.store.dropFallbackPasteFromFloatingCard(item, atMouseLocation: mouseLocation)
+            }
             self.floatingCardManager.onCountChanged = { [weak self] _ in
                 self?.refreshLocalizedMenuTitles()
             }

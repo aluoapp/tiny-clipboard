@@ -389,6 +389,42 @@ public final class ClipboardStore: ObservableObject {
         )
     }
 
+    /// Seamless Drop-to-Paste fallback when a third-party app (e.g. Electron / VS Code / Antigravity
+    /// custom chat editor) rejects native macOS `text/plain` drags (`operation == []`).
+    /// Only fires when the cursor was released directly over a real third-party normal app window
+    /// (never over Clipo's own windows, empty Desktop, Dock, or Menu Bar).
+    @discardableResult
+    public func dropFallbackPasteFromFloatingCard(_ item: ClipboardItem, atMouseLocation mouseLocation: NSPoint) -> Bool {
+        guard let primaryHeight = NSScreen.screens.first?.frame.height else { return false }
+        let cgPoint = CGPoint(x: mouseLocation.x, y: primaryHeight - mouseLocation.y)
+
+        guard let hit = AXDropVerifier.thirdPartyWindowInfo(atCGPoint: cgPoint),
+              let targetApp = NSRunningApplication(processIdentifier: hit.pid) else {
+            return false
+        }
+
+        let now = Date()
+        searchEngine.touch(id: item.id, at: now)
+        applyInstantSearch(preserveSelection: true)
+
+        let db = self.database
+        let itemID = item.id
+        bgQueue.async {
+            try? db.touchItem(id: itemID, at: now)
+        }
+
+        onWillDispatchAutoPaste?()
+        let outcome = pasteService.performDropFallbackPaste(
+            item: item,
+            atCGPoint: cgPoint,
+            targetApp: targetApp,
+            onSelfWrite: { [weak self] changeCount in
+                self?.onSelfPasteboardWrite?(changeCount)
+            }
+        )
+        return outcome == .pastedDirectly
+    }
+
     public func copyAuxiliaryText(_ text: String) {
         isActionMenuOpen = false
         pasteService.copyAuxiliaryString(text) { [weak self] changeCount in

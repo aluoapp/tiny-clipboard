@@ -212,6 +212,7 @@ struct FloatingCardView: View {
     @ObservedObject var viewModel: FloatingCardViewModel
     let onCopy: () -> Void
     let onDoubleClick: () -> Void
+    let onDropFallback: (NSPoint) -> Void
     let onClose: () -> Void
     let onCloseAll: () -> Void
 
@@ -348,6 +349,7 @@ struct FloatingCardView: View {
                     onDoubleClick()
                     viewModel.flashCopiedFeedback()
                 },
+                onDropFallback: onDropFallback,
                 onCopy: {
                     onCopy()
                     viewModel.flashCopiedFeedback()

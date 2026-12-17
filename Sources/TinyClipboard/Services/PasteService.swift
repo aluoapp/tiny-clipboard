@@ -224,7 +224,71 @@ public final class PasteService {
         #endif
     }
 
+    /// Fallback for apps (such as Electron / VS Code / Antigravity custom chat inputs) that reject
+    /// native macOS `text/plain` drags (`operation == []`). Clicks the exact drop coordinate to place
+    /// focus in the target input box, writes the item to pasteboard, and dispatches synthetic `⌘V`.
+    @discardableResult
+    public func performDropFallbackPaste(
+        item: ClipboardItem,
+        atCGPoint cgPoint: CGPoint,
+        targetApp: NSRunningApplication?,
+        onSelfWrite: ((Int) -> Void)? = nil
+    ) -> PasteOutcome {
+        let written = writeToPasteboard(
+            item: item,
+            plainTextOnly: item.type != .image,
+            onSelfWrite: onSelfWrite
+        )
+        guard written else { return .copiedOnly }
+
+        #if APP_STORE
+        return .copiedOnly
+        #else
+        guard AXIsProcessTrusted() else {
+            return .copiedFallbackNeedsAccessibility
+        }
+
+        if let targetApp,
+           !targetApp.isTerminated,
+           NSWorkspace.shared.frontmostApplication?.processIdentifier != targetApp.processIdentifier {
+            targetApp.activate(options: [])
+        }
+
+        Self.postLeftClick(at: cgPoint)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.085) {
+            Self.postCommandV()
+        }
+        return .pastedDirectly
+        #endif
+    }
+
     #if !APP_STORE
+    private static func postLeftClick(at point: CGPoint) {
+        let source = CGEventSource(stateID: .privateState)
+        source?.localEventsSuppressionInterval = 0.0
+
+        guard let down = CGEvent(
+            mouseEventSource: source,
+            mouseType: .leftMouseDown,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        ),
+        let up = CGEvent(
+            mouseEventSource: source,
+            mouseType: .leftMouseUp,
+            mouseCursorPosition: point,
+            mouseButton: .left
+        ) else {
+            return
+        }
+
+        down.setIntegerValueField(.mouseEventClickState, value: 1)
+        up.setIntegerValueField(.mouseEventClickState, value: 1)
+        down.post(tap: .cgSessionEventTap)
+        up.post(tap: .cgSessionEventTap)
+    }
+
     private static func postCommandV() {
         // Isolated private event source prevents held physical modifiers (e.g. Shift/Option)
         // from mutating synthetic Cmd+V into Cmd+Shift+V.
