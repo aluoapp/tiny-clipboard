@@ -78,6 +78,7 @@ struct HistoryListView: View {
             now: store.displayNow,
             language: store.language,
             searchQuery: store.searchText,
+            onFloat: { store.floatItem(item) },
             onTogglePin: { store.togglePin(item) },
             onDelete: { store.deleteItem(item) }
         )
@@ -114,6 +115,9 @@ struct HistoryListView: View {
                 store.paste(item: item, forceCopyOnly: true)
             }
             Divider()
+            Button(store.t("context.float_desktop")) {
+                store.floatItem(item)
+            }
             Button(item.isPinned ? store.t("context.unpin") : store.t("context.pin")) {
                 store.togglePin(item)
             }
@@ -173,6 +177,7 @@ private struct HistoryRowView: View, Equatable {
     let now: Date
     let language: ResolvedLanguage
     let searchQuery: String
+    let onFloat: () -> Void
     let onTogglePin: () -> Void
     let onDelete: () -> Void
 
@@ -221,6 +226,16 @@ private struct HistoryRowView: View, Equatable {
 
             if isHovered {
                 HStack(spacing: 4) {
+                    Button(action: onFloat) {
+                        Image(systemName: "pip.enter")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, height: 20)
+                            .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.primary.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.string("actions.float_desktop", language: language))
+
                     Button(action: onTogglePin) {
                         Image(systemName: item.isPinned ? "pin.slash" : "pin")
                             .font(.system(size: 10))

@@ -71,6 +71,7 @@ public final class ClipboardStore: ObservableObject {
 
     public var onHidePanel: ((Bool) -> Void)?
     public var onOpenSettings: (() -> Void)?
+    public var onFloatItem: ((ClipboardItem) -> Void)?
     public var onSelfPasteboardWrite: ((Int) -> Void)?
     public var onWillDispatchAutoPaste: (() -> Void)?
     public var getPreviousApp: (() -> NSRunningApplication?)?
@@ -347,6 +348,45 @@ public final class ClipboardStore: ObservableObject {
         if ok {
             showToast(t("toast.copied"))
         }
+    }
+
+    public func floatItem(_ item: ClipboardItem? = nil) {
+        guard let target = item ?? selectedItem else { return }
+        isActionMenuOpen = false
+        onFloatItem?(target)
+        showToast(t("toast.floated"))
+    }
+
+    /// Pastes directly from a non-activating desktop floating card into whichever app currently owns focus,
+    /// without closing the floating card or disturbing the user's cursor.
+    public func pasteFromFloatingCard(_ item: ClipboardItem) {
+        let now = Date()
+        searchEngine.touch(id: item.id, at: now)
+        applyInstantSearch(preserveSelection: true)
+
+        let db = self.database
+        let itemID = item.id
+        bgQueue.async {
+            try? db.touchItem(id: itemID, at: now)
+        }
+
+        if settings.effectivePasteMode == .pasteDirectly {
+            onWillDispatchAutoPaste?()
+        }
+
+        let currentFront = NSWorkspace.shared.frontmostApplication
+        let targetApp = (currentFront?.bundleIdentifier != Bundle.main.bundleIdentifier) ? currentFront : nil
+
+        _ = pasteService.performAction(
+            item: item,
+            forceCopyOnly: false,
+            plainTextOnly: false,
+            targetApp: targetApp,
+            hidePanel: {},
+            onSelfWrite: { [weak self] changeCount in
+                self?.onSelfPasteboardWrite?(changeCount)
+            }
+        )
     }
 
     public func copyAuxiliaryText(_ text: String) {
@@ -721,6 +761,15 @@ public final class ClipboardStore: ObservableObject {
         }
 
         actions.append(QuickActionItem(
+            id: "float_desktop",
+            title: t("context.float_desktop"),
+            symbolName: "pip.enter",
+            shortcut: "⌘T"
+        ) { [weak self] in
+            self?.floatItem(item)
+        })
+
+        actions.append(QuickActionItem(
             id: "pin",
             title: t(item.isPinned ? "context.unpin" : "context.pin"),
             symbolName: item.isPinned ? "pin.slash" : "pin",
@@ -896,6 +945,11 @@ public final class ClipboardStore: ObservableObject {
             if keyCode == 43 {
                 onHidePanel?(false)
                 onOpenSettings?()
+                return true
+            }
+            // Cmd + T -> Float on Desktop (always-on-top draggable card)
+            if keyCode == 17 {
+                floatItem()
                 return true
             }
             // Cmd + P -> Pin/Unpin

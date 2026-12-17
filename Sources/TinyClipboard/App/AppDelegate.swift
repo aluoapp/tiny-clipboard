@@ -10,6 +10,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private var openMenuItem: NSMenuItem?
+    private var closeFloatsMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
     private var settingsMenuItem: NSMenuItem?
     private var clearMenuItem: NSMenuItem?
@@ -24,6 +25,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var launchAtLoginService: LaunchAtLoginService!
     private var store: ClipboardStore!
     private var panelController: PanelController!
+    private var floatingCardManager: FloatingCardManager!
     private let settingsWindowController = SettingsWindowController()
     private var cancellables: Set<AnyCancellable> = []
 
@@ -63,6 +65,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationWillTerminate(_ notification: Notification) {
         DistributedNotificationCenter.default().removeObserver(self)
+        floatingCardManager?.closeAll()
         monitor?.stop()
         hotkeyManager?.unregister()
     }
@@ -102,6 +105,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 imageStore: imageStore,
                 pasteService: pasteService
             )
+            self.floatingCardManager = FloatingCardManager(
+                settings: settings,
+                imageStore: imageStore
+            )
+            self.floatingCardManager.onCopyItem = { [weak self] item in
+                self?.store.copyKeepOpen(item)
+            }
+            self.floatingCardManager.onDoubleClickItem = { [weak self] item in
+                self?.store.pasteFromFloatingCard(item)
+            }
+            self.floatingCardManager.onCountChanged = { [weak self] _ in
+                self?.refreshLocalizedMenuTitles()
+            }
 
             settings.launchAtLogin = launchAtLoginService.isEnabled
 
@@ -136,6 +152,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         store.onOpenSettings = { [weak self] in
             self?.openSettings()
+        }
+        store.onFloatItem = { [weak self] item in
+            guard let self else { return }
+            self.floatingCardManager.float(item: item, avoidFrame: self.panelController.currentFrame)
         }
         store.onSelfPasteboardWrite = { [weak self] changeCount in
             self?.monitor.markSelfWrite(changeCount: changeCount)
@@ -178,6 +198,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(openItem)
         self.openMenuItem = openItem
 
+        let closeFloatsItem = NSMenuItem(title: "", action: #selector(closeAllFloatsAction), keyEquivalent: "")
+        closeFloatsItem.target = self
+        closeFloatsItem.isHidden = true
+        menu.addItem(closeFloatsItem)
+        self.closeFloatsMenuItem = closeFloatsItem
+
         let pauseItem = NSMenuItem(title: "", action: #selector(togglePauseAction), keyEquivalent: "")
         pauseItem.target = self
         menu.addItem(pauseItem)
@@ -210,6 +236,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshLocalizedMenuTitles() {
         let lang = settings.resolvedLanguage
         openMenuItem?.title = L10n.format("menu.open", language: lang, settings.hotkey.displayString)
+        let floatCount = floatingCardManager?.openCount ?? 0
+        closeFloatsMenuItem?.title = L10n.format("menu.close_floats", language: lang, floatCount)
+        closeFloatsMenuItem?.isHidden = (floatCount == 0)
         pauseMenuItem?.title = L10n.string(
             settings.isMonitoringPaused ? "menu.resume" : "menu.pause",
             language: lang
@@ -288,6 +317,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePanelAction() {
         panelController.toggle()
+    }
+
+    @objc private func closeAllFloatsAction() {
+        floatingCardManager.closeAll()
     }
 
     @objc private func togglePauseAction() {

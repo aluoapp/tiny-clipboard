@@ -80,6 +80,9 @@ Measured on Apple Silicon (`Release` build, 1,000 clipboard entries):
   - **Web Links**: domain preview, open in browser (`⌘O`), and **Strip Tracking Params** (`utm_*`, `fbclid`, `spm`, `vd_source`, etc.).
   - **Images**: PNG/TIFF capture with deduplication, transparent checkerboard preview, full compatibility across WeChat / Chrome / Electron / Slack / Notion (`public.png` + `public.file-url` + lazy `public.tiff`), and Save As PNG (`⌘S`).
   - **Files**: multi-file copy support, reveal in Finder (`⌘O`), or copy raw paths.
+- **Always-On-Top Floating Desktop Cards & Cross-App Drag-and-Drop (`⌘T`)**
+  - Pop out **one or multiple** clipboard entries (text, links, hex colors, screenshots, or files) as free-floating, resizable sticky cards that stay **above all apps & full-screen Spaces**.
+  - Drag the top titlebar to reposition anywhere on your screen; drag the card body to **natively drag-and-drop** directly into any app's input field (WeChat, Chrome, Electron, Slack, Notion, Figma, Terminal, Finder, etc.) without losing focus — or double-click a card to paste immediately.
 - **`⌘K` Quick Actions & `⌘Z` Undo Delete**
   - Press `⌘K` on any item for instant actions: **Pretty-Print JSON**, **Trim to Single Line**, **UPPERCASE / lowercase**, **Clean URL**, **Copy Without Closing (`⇧⌘C`)**, **Save Image (`⌘S`)**.
   - Accidentally deleted an entry or screenshot? Press **`⌘Z`** to immediately restore it (including image files).
@@ -109,6 +112,7 @@ Measured on Apple Silicon (`Release` build, 1,000 clipboard entries):
 | `⌘ K` | Open Quick Actions menu *(JSON format, Clean URL, transforms, etc.)* |
 | `⌘ C` | Copy to clipboard and close |
 | `⇧ ⌘ C` | Copy to clipboard *(keep panel open)* |
+| `⌘ T` | Float selected item on desktop *(always-on-top, multi-card, cross-app drag-and-drop)* |
 | `⌘ P` | Pin / Unpin item *(pinned items are never auto-pruned)* |
 | `⌘ ⌫` | Delete selected item |
 | `⌘ Z` | Undo last deletion *(restores text & images)* |

@@ -18,6 +18,10 @@ public final class PanelController: NSObject, NSWindowDelegate {
         panel.isVisible
     }
 
+    public var currentFrame: NSRect? {
+        panel.isVisible ? panel.frame : nil
+    }
+
     public init<Content: View>(rootView: Content) {
         let initialRect = NSRect(origin: .zero, size: Self.panelSize)
         self.panel = FloatingPanel(contentRect: initialRect)

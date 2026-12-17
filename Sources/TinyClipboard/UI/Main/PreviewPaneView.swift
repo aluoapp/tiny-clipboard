@@ -100,6 +100,13 @@ struct PreviewPaneView: View {
             }
 
             headerIconButton(
+                systemName: "pip.enter",
+                help: store.t("actions.float_desktop")
+            ) {
+                store.floatItem(item)
+            }
+
+            headerIconButton(
                 systemName: item.isPinned ? "pin.slash" : "pin",
                 help: item.isPinned ? store.t("preview.unpin") : store.t("preview.pin")
             ) {
