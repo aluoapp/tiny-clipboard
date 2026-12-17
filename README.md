@@ -18,7 +18,7 @@
   <p>
     <img src="https://img.shields.io/badge/macOS-13.0%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+" />
     <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
-    <img src="https://img.shields.io/badge/App%20Size-~3%20MB-2ea44f?style=flat-square" alt="App Size ~3 MB" />
+    <img src="https://img.shields.io/badge/App%20Size-~4%20MB-2ea44f?style=flat-square" alt="App Size ~4 MB" />
     <img src="https://img.shields.io/badge/Dependencies-0-007ACC?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/Languages-EN%20%7C%20简%20%7C%20繁%20%7C%20日本語-6f42c1?style=flat-square" alt="4 Languages" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
@@ -57,11 +57,12 @@ Measured on Apple Silicon (`Release` build, 1,000 clipboard entries):
 
 | Metric | Result | Notes |
 | :--- | :---: | :--- |
-| **App Bundle Size** | **~3.0 MB** | Pure Swift + SwiftUI + AppKit + system SQLite, **0 external dependencies** |
-| **1,000-Item Search Latency** | **0.006 ms** (6 µs) | ARM64 SIMD `memchr` + incremental query narrowing (**45× faster than SQLite**) |
-| **Live Copy Ingestion** | **0.004 ms** (4 µs) | O(1) incremental in-memory index update — zero full DB reloads |
+| **App Bundle Size** | **~4.0 MB** | Pure Swift + SwiftUI + AppKit + system SQLite, **0 external dependencies** |
+| **1,000-Item Search Latency** | **0.005 ms** (5 µs) | Zero-copy ARM64 SIMD `memchr` + lightweight sort keys (**48× faster than SQLite**) |
+| **Narrowed Typing Latency** | **44.7 µs** | Incremental query narrowing scans only prior matches per keystroke |
+| **Live Copy Ingestion** | **0.003 ms** (3 µs) | Off-main hardware `ImageIO` transcoding + O(1) in-memory live upsert |
 | **Idle CPU Usage** | **0.0%** | Adaptive pasteboard polling (`0.2s` active burst → `0.5s` low-power idle) |
-| **Image Preview Switching** | **~0 ms** | Hardware `ImageIO` 960px downsampling + bounded LRU + `n±1` adjacent pre-warming |
+| **Image Preview & Resize** | **~0 ms / 120Hz** | 960px `ImageIO` downsampling + frame-coalesced LRU + single-draw-call GPU checkerboard |
 
 ---
 
@@ -80,9 +81,12 @@ Measured on Apple Silicon (`Release` build, 1,000 clipboard entries):
   - **Web Links**: domain preview, open in browser (`⌘O`), and **Strip Tracking Params** (`utm_*`, `fbclid`, `spm`, `vd_source`, etc.).
   - **Images**: PNG/TIFF capture with deduplication, transparent checkerboard preview, full compatibility across WeChat / Chrome / Electron / Slack / Notion (`public.png` + `public.file-url` + lazy `public.tiff`), and Save As PNG (`⌘S`).
   - **Files**: multi-file copy support, reveal in Finder (`⌘O`), or copy raw paths.
-- **Always-On-Top Floating Desktop Cards & Cross-App Drag-and-Drop (`⌘T`)**
-  - Pop out **one or multiple** clipboard entries (text, links, hex colors, screenshots, or files) as free-floating, resizable sticky cards that stay **above all apps & full-screen Spaces**.
-  - Drag the top titlebar to reposition anywhere on your screen; drag the card body to **natively drag-and-drop** directly into any app's input field (WeChat, Chrome, Electron, Slack, Notion, Figma, Terminal, Finder, etc.) without losing focus — or double-click a card to paste immediately.
+- **Always-On-Top Floating Desktop Cards, Color Palettes & Floating Orb (`⌘T`)**
+  - Pop out **one or multiple** clipboard entries (text, links, hex colors, screenshots, or files) as free-floating sticky cards that stay **above all apps & full-screen Spaces**.
+  - **5 Curated Titlebar Color Palettes**: choose between *Muted Morandi*, *Executive Business*, *Campus Vivid*, *Campus Soft Pastel*, and *Minimal Native* in **Preferences → Floating Cards** — each new card auto-cycles distinct colors, or click the palette icon on any card to switch individually.
+  - **Free Resize & Glued Vertical Snap-Stack**: drag the bottom-right corner grip to resize freely, cycle `S / M / L` presets in 1 click, or hit the **Uniform & Snap-Stack** icon to unify all open cards to the same size and magnet-snap them tightly into one aligned vertical column.
+  - **Collapsible Floating Orb (`−`)**: collapse all open floating cards into a single draggable **glass swallow orb** with a live card-count badge; click the orb anytime to smoothly restore every card back to its exact position.
+  - **Universal Cross-App Drag-and-Drop**: drag the card body directly into WeChat, Chrome, Safari, Electron/VS Code/Antigravity, Slack, Notion, Figma, Terminal, or Finder without stealing focus (includes `AXDropVerifier` Drop-to-Paste recovery for custom Electron chat boxes that swallow `text/plain` drops) — or double-click any card to paste immediately.
 - **`⌘K` Quick Actions & `⌘Z` Undo Delete**
   - Press `⌘K` on any item for instant actions: **Pretty-Print JSON**, **Trim to Single Line**, **UPPERCASE / lowercase**, **Clean URL**, **Copy Without Closing (`⇧⌘C`)**, **Save Image (`⌘S`)**.
   - Accidentally deleted an entry or screenshot? Press **`⌘Z`** to immediately restore it (including image files).

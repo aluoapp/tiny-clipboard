@@ -18,7 +18,7 @@
   <p>
     <img src="https://img.shields.io/badge/macOS-13.0%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+" />
     <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
-    <img src="https://img.shields.io/badge/應用體積-~3%20MB-2ea44f?style=flat-square" alt="應用體積 ~3 MB" />
+    <img src="https://img.shields.io/badge/應用體積-~4%20MB-2ea44f?style=flat-square" alt="應用體積 ~4 MB" />
     <img src="https://img.shields.io/badge/外部依賴-0-007ACC?style=flat-square" alt="零外部依賴" />
     <img src="https://img.shields.io/badge/多語言-EN%20%7C%20简%20%7C%20繁%20%7C%20日本語-6f42c1?style=flat-square" alt="四語言支援" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
@@ -57,11 +57,12 @@ Clipo 只專注把**剪貼簿歷史**做到極致：靜默常駐選單列、閒�
 
 | 效能指標 | 實測數據 | 技術實現 |
 | :--- | :---: | :--- |
-| **應用程式體積** | **~3.0 MB** | 100% 原生 Swift + SwiftUI + AppKit + 系統 SQLite，**零第三方依賴** |
-| **1,000 筆模糊搜尋** | **0.006 ms**（6 微秒） | ARM64 SIMD `memchr` + 漸進式剪枝（**比 SQLite 快 45 倍**） |
-| **新複製增量入庫** | **0.004 ms**（4 微秒） | O(1) 記憶體增量直推，無需重新讀取整個資料庫 |
+| **應用程式體積** | **~4.0 MB** | 100% 原生 Swift + SwiftUI + AppKit + 系統 SQLite，**零第三方依賴** |
+| **1,000 筆模糊搜尋** | **0.005 ms**（5 微秒） | 零拷貝 ARM64 SIMD `memchr` + 輕量排序鍵（**比 SQLite 快 48 倍**） |
+| **漸進輸入檢索延遲** | **44.7 µs** | 漸進式結果集剪枝，每次按鍵僅掃描前次命中項目 |
+| **新複製增量入庫** | **0.003 ms**（3 微秒） | 全背景硬體 `ImageIO` 轉碼（主執行緒 `< 0.3 ms`）+ O(1) 記憶體增量直推 |
 | **背景閒置 CPU** | **0.0%** | 自適應輪詢（連續複製 `0.2s` 快速捕捉 → 閒置自動降為 `0.5s` 省電） |
-| **截圖預覽切換** | **~0 ms 瞬切** | 硬體 `ImageIO` 960px 降採樣 + 有界 LRU 快取 + 相鄰圖片 `n±1` 預熱 |
+| **截圖預覽與縮放** | **~0 ms / 120Hz** | `ImageIO` 960px 降採樣 + 幀級合併更新 LRU + 單次 GPU Path 棋盤格 |
 
 ---
 
@@ -80,9 +81,12 @@ Clipo 只專注把**剪貼簿歷史**做到極致：靜默常駐選單列、閒�
   - **網頁連結**：網域卡片預覽、`⌘O` 瀏覽器開啟與 **一鍵清除追蹤參數**（`utm_*`、`fbclid`、`spm`、`vd_source` 等）。
   - **圖片截圖**：自動去重與縮圖快取、透明棋盤格預覽，同時寫入 `public.png` + `public.file-url` + 懶載入 `public.tiff`（完整相容 WeChat / Chrome / Electron / Slack / Notion），支援 `⌘S` 另存 PNG。
   - **多檔案**：支援多檔案複製、`⌘O` 於 Finder 顯示或複製純路徑。
-- **桌面自由懸浮置頂卡片 & 跨應用原生拖曳（`⌘T`）**
-  - 支援將剪貼簿歷史中的**單筆或多筆**項目（文字、連結、色碼、截圖、檔案）彈出為**最上層懸浮便條**，自由漂浮於所有應用程式與全螢幕視窗之上，並可拖曳邊緣調整大小。
-  - **拖動頂欄**自由移動位置，**按住卡片內容區**即可**原生拖放至任意應用程式的輸入框**（WeChat、Chrome、Electron、Figma、終端機、Finder 等），全程不搶奪焦點；雙擊卡片即可直接貼上。
+- **桌面自由懸浮置頂卡片、精選配色、直排吸附 & 懸浮收納圓球（`⌘T`）**
+  - 支援將剪貼簿歷史中的**單筆或多筆**項目（文字、連結、色碼、截圖、檔案）彈出為**最上層懸浮便條**，自由漂浮於所有應用程式與全螢幕視窗之上。
+  - **5 套精選標題欄配色組合**：於偏好設定 →「懸浮卡片」內建 **莫蘭迪柔調 / 職場高級商務 / 校園美學·鮮活 / 校園美學·柔光便條 / 極簡原生** 即時切換；每彈出一張自動順延配色，點擊頂欄調色盤圖示可隨時單獨換色。
+  - **自由縮放 & 一鍵統一大小直排吸附**：拖動右下角手柄自由調整尺寸，頂欄支援一鍵切換 **小 / 中 / 大** 尺寸，點擊 **統一大小按鈕** 即可將所有卡片統一尺寸並沿單一縱列緊密貼合對齊。
+  - **一鍵收納懸浮圓球（`−`）**：點擊 `−` 將所有懸浮卡片收起成一顆**可自由拖動的毛玻璃飛燕圓球**（附數量角標），點擊即可平滑還原全部卡片。
+  - **全軟體跨應用拖曳**：按住卡片內容區即可拖放至 WeChat、Chrome、Antigravity / Electron / VS Code、Figma、終端機、Finder 等任意輸入框（內建 `AXDropVerifier` 智慧兜底支援自訂 Electron 聊天框），雙擊卡片亦可直接貼上。
 - **`⌘K` 快捷動作選單 & `⌘Z` 誤刪復原**
   - 按 `⌘K` 開啟動作選單：**JSON 美化格式化**、**壓縮為單行**、**轉大寫 / 轉小寫**、**清除 URL 追蹤參數**、**複製但不關閉（`⇧⌘C`）**、**另存圖片（`⌘S`）**。
   - 誤刪文字或圖片時，按 **`⌘Z`** 立即無損復原（連同本機圖片檔案一併還原）。
