@@ -63,6 +63,26 @@ public struct HotkeyConfig: Codable, Equatable, Sendable {
         self.carbonModifiers = carbonModifiers
     }
 
+    public var isReservedSystemShortcut: Bool {
+        // Reject bare Cmd + core macOS editing/system keys (Cmd+V would loop with auto-paste!)
+        guard carbonModifiers == Self.cmdMask else { return false }
+        let forbiddenKeyCodes: Set<UInt32> = [
+            0,  // Cmd+A (Select All)
+            1,  // Cmd+S (Save)
+            3,  // Cmd+F (Find)
+            4,  // Cmd+H (Hide)
+            6,  // Cmd+Z (Undo)
+            7,  // Cmd+X (Cut)
+            8,  // Cmd+C (Copy)
+            9,  // Cmd+V (Paste)
+            12, // Cmd+Q (Quit)
+            13, // Cmd+W (Close)
+            46, // Cmd+M (Minimize)
+            48  // Cmd+Tab (App Switcher)
+        ]
+        return forbiddenKeyCodes.contains(keyCode)
+    }
+
     public var displayString: String {
         var parts: [String] = []
         if carbonModifiers & Self.controlMask != 0 { parts.append("⌃") }
@@ -206,7 +226,14 @@ public final class AppSettings: ObservableObject {
            defaults.object(forKey: Keys.hotkeyModifiers) != nil {
             let code = UInt32(max(0, defaults.integer(forKey: Keys.hotkeyKeyCode)))
             let mods = UInt32(max(0, defaults.integer(forKey: Keys.hotkeyModifiers)))
-            self.hotkey = mods == 0 ? .default : HotkeyConfig(keyCode: code, carbonModifiers: mods)
+            let candidate = HotkeyConfig(keyCode: code, carbonModifiers: mods)
+            if mods == 0 || candidate.isReservedSystemShortcut {
+                self.hotkey = .default
+                defaults.set(Int(HotkeyConfig.default.keyCode), forKey: Keys.hotkeyKeyCode)
+                defaults.set(Int(HotkeyConfig.default.carbonModifiers), forKey: Keys.hotkeyModifiers)
+            } else {
+                self.hotkey = candidate
+            }
         } else {
             self.hotkey = .default
         }

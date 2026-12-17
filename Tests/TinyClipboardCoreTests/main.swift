@@ -434,6 +434,20 @@ runTest("AppSettings UserDefaults 持久化与快捷键格式化") {
     s1.language = .ja
     let s3 = AppSettings(defaults: defaults)
     try check(s3.language == .ja, "Language preference did not persist")
+
+    // Reserved system shortcuts must be flagged & auto-healed from UserDefaults
+    let cmdV = HotkeyConfig(keyCode: 9, carbonModifiers: HotkeyConfig.cmdMask)
+    let cmdC = HotkeyConfig(keyCode: 8, carbonModifiers: HotkeyConfig.cmdMask)
+    let cmdShiftV = HotkeyConfig(keyCode: 9, carbonModifiers: HotkeyConfig.cmdMask | HotkeyConfig.shiftMask)
+    try check(cmdV.isReservedSystemShortcut, "Cmd+V must be blocked as reserved")
+    try check(cmdC.isReservedSystemShortcut, "Cmd+C must be blocked as reserved")
+    try check(!cmdShiftV.isReservedSystemShortcut, "Cmd+Shift+V must be allowed")
+    try check(!HotkeyConfig.default.isReservedSystemShortcut, "Option+V must be allowed")
+
+    defaults.set(9, forKey: "tc.hotkeyKeyCode")
+    defaults.set(Int(HotkeyConfig.cmdMask), forKey: "tc.hotkeyModifiers")
+    let healed = AppSettings(defaults: defaults)
+    try check(healed.hotkey == .default, "Corrupted Cmd+V in UserDefaults should auto-heal to Option+V")
 }
 
 // 11. 4-language Localization completeness & formatting

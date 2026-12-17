@@ -55,6 +55,11 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.window = win
     }
 
+    public func windowDidResignKey(_ notification: Notification) {
+        // Cancel hotkey recording immediately if user clicks away so global hotkey is never left unregistered.
+        viewModel?.stopRecording()
+    }
+
     public func windowWillClose(_ notification: Notification) {
         viewModel?.stopRecording()
         viewModel = nil

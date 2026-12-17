@@ -140,6 +140,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onSelfPasteboardWrite = { [weak self] changeCount in
             self?.monitor.markSelfWrite(changeCount: changeCount)
         }
+        store.onWillDispatchAutoPaste = { [weak self] in
+            self?.hotkeyManager.suppressTriggers(for: 0.35)
+        }
         store.getPreviousApp = { [weak controller] in
             controller?.previousApp
         }

@@ -6,10 +6,14 @@ import TinyClipboardCore
 @MainActor
 public final class HotkeyManager {
     private static let hotKeySignature: OSType = 0x5443_4C50 // "TCLP"
-    private static let hotKeyID: UInt32 = 1
 
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
+    private var activeHotKeyID: UInt32 = 0
+    private var nextHotKeyID: UInt32 = 1
+    private var registeredConfig: HotkeyConfig?
+    private var suppressUntil: CFAbsoluteTime = 0
+
     public var onTrigger: (() -> Void)?
 
     public init() {
@@ -25,11 +29,29 @@ public final class HotkeyManager {
         }
     }
 
+    /// Temporarily suppresses global hotkey triggers (e.g. while dispatching synthetic Cmd+V auto-paste).
+    public func suppressTriggers(for duration: TimeInterval) {
+        let deadline = CFAbsoluteTimeGetCurrent() + duration
+        if deadline > suppressUntil {
+            suppressUntil = deadline
+        }
+    }
+
     @discardableResult
     public func register(_ config: HotkeyConfig) -> Bool {
+        guard config.carbonModifiers != 0, !config.isReservedSystemShortcut else {
+            NSLog("[Clipo] Rejected reserved/invalid hotkey \(config.displayString)")
+            return false
+        }
+
+        let previous = registeredConfig
         unregister()
 
-        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: Self.hotKeyID)
+        let assignedID = nextHotKeyID
+        nextHotKeyID &+= 1
+        if nextHotKeyID == 0 { nextHotKeyID = 1 }
+
+        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: assignedID)
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(
             config.keyCode,
@@ -42,9 +64,15 @@ public final class HotkeyManager {
 
         if status == noErr, let ref {
             self.hotKeyRef = ref
+            self.activeHotKeyID = assignedID
+            self.registeredConfig = config
             return true
         } else {
             NSLog("[Clipo] Failed to register hotkey \(config.displayString), OSStatus=\(status)")
+            // Roll back to previous working hotkey so user is never left without a shortcut
+            if let previous, previous != config {
+                _ = register(previous)
+            }
             return false
         }
     }
@@ -54,6 +82,13 @@ public final class HotkeyManager {
             UnregisterEventHotKey(hotKeyRef)
             self.hotKeyRef = nil
         }
+        activeHotKeyID = 0
+    }
+
+    private func handleCarbonTrigger(id: UInt32) {
+        guard id != 0, id == activeHotKeyID else { return }
+        guard CFAbsoluteTimeGetCurrent() >= suppressUntil else { return }
+        onTrigger?()
     }
 
     private func installEventHandler() {
@@ -75,15 +110,14 @@ public final class HotkeyManager {
                 nil,
                 &hkID
             )
-            guard status == noErr,
-                  hkID.signature == HotkeyManager.hotKeySignature,
-                  hkID.id == HotkeyManager.hotKeyID else {
+            guard status == noErr, hkID.signature == HotkeyManager.hotKeySignature else {
                 return OSStatus(eventNotHandledErr)
             }
 
+            let triggeredID = hkID.id
             let manager = Unmanaged<HotkeyManager>.fromOpaque(userData).takeUnretainedValue()
             DispatchQueue.main.async {
-                manager.onTrigger?()
+                manager.handleCarbonTrigger(id: triggeredID)
             }
             return noErr
         }

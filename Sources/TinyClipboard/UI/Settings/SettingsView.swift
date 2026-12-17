@@ -6,10 +6,22 @@ import TinyClipboardCore
 final class SettingsViewModel: ObservableObject {
     @Published var isRecordingHotkey = false
     @Published var hotkeyError: String?
+    @Published var hotkeyAppliedBanner: String?
     @Published var newBundleID = ""
     @Published var showClearAllConfirm = false
     private var recorderMonitor: Any?
     private var onRecordingChanged: ((Bool) -> Void)?
+    private var bannerClearWork: DispatchWorkItem?
+
+    func showApplied(_ text: String) {
+        bannerClearWork?.cancel()
+        hotkeyAppliedBanner = text
+        let work = DispatchWorkItem { [weak self] in
+            self?.hotkeyAppliedBanner = nil
+        }
+        bannerClearWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
 
     func startRecording(
         onRecordingChanged: @escaping (Bool) -> Void,
@@ -164,7 +176,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
 
                     Button(t("settings.hotkey.reset")) {
-                        viewModel.stopRecording()
+                        viewModel.stopRecording(restorePrevious: false)
                         applyHotkey(.default)
                     }
                     .controlSize(.small)
@@ -178,7 +190,7 @@ struct SettingsView: View {
                     ForEach(HotkeyConfig.presets, id: \.label) { preset in
                         let isCurrent = settings.hotkey == preset.config
                         Button(preset.label) {
-                            viewModel.stopRecording()
+                            viewModel.stopRecording(restorePrevious: false)
                             applyHotkey(preset.config)
                         }
                         .controlSize(.small)
@@ -191,6 +203,10 @@ struct SettingsView: View {
                     Text(hotkeyError)
                         .font(.system(size: 11))
                         .foregroundStyle(.red)
+                } else if let applied = viewModel.hotkeyAppliedBanner {
+                    Label(applied, systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.green)
                 }
             }
 
@@ -262,14 +278,25 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .onDisappear {
+            viewModel.stopRecording()
+        }
     }
 
     private func applyHotkey(_ newConfig: HotkeyConfig) {
+        if newConfig.isReservedSystemShortcut {
+            onHotkeyRecordingChanged(false)
+            viewModel.hotkeyAppliedBanner = nil
+            viewModel.hotkeyError = L10n.format("settings.hotkey.reserved", language: lang, newConfig.displayString)
+            return
+        }
         if onHotkeyChanged(newConfig) {
             settings.hotkey = newConfig
             viewModel.hotkeyError = nil
+            viewModel.showApplied(L10n.format("settings.hotkey.applied", language: lang, newConfig.displayString))
         } else {
             onHotkeyRecordingChanged(false)
+            viewModel.hotkeyAppliedBanner = nil
             viewModel.hotkeyError = L10n.format("settings.hotkey.conflict", language: lang, newConfig.displayString)
         }
     }

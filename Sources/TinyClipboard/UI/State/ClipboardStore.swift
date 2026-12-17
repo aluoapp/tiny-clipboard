@@ -72,6 +72,7 @@ public final class ClipboardStore: ObservableObject {
     public var onHidePanel: ((Bool) -> Void)?
     public var onOpenSettings: (() -> Void)?
     public var onSelfPasteboardWrite: ((Int) -> Void)?
+    public var onWillDispatchAutoPaste: (() -> Void)?
     public var getPreviousApp: (() -> NSRunningApplication?)?
 
     private struct DeletedBackup {
@@ -305,6 +306,10 @@ public final class ClipboardStore: ObservableObject {
             try? db.touchItem(id: itemID, at: now)
         }
 
+        if !forceCopyOnly && settings.effectivePasteMode == .pasteDirectly {
+            onWillDispatchAutoPaste?()
+        }
+
         let outcome = pasteService.performAction(
             item: item,
             forceCopyOnly: forceCopyOnly,
@@ -356,6 +361,10 @@ public final class ClipboardStore: ObservableObject {
         guard let raw = item.textContent,
               let transformed = TextTransformer.transform(raw, kind: kind) else { return }
         isActionMenuOpen = false
+        if settings.effectivePasteMode == .pasteDirectly {
+            onWillDispatchAutoPaste?()
+        }
+
         let outcome = pasteService.pasteTransformedText(
             transformed,
             targetApp: getPreviousApp?(),
@@ -442,6 +451,10 @@ public final class ClipboardStore: ObservableObject {
         guard let raw = item.textContent,
               let cleaned = TextTransformer.cleanTrackingURL(raw) else { return }
         isActionMenuOpen = false
+        if settings.effectivePasteMode == .pasteDirectly {
+            onWillDispatchAutoPaste?()
+        }
+
         let outcome = pasteService.pasteTransformedText(
             cleaned,
             targetApp: getPreviousApp?(),
