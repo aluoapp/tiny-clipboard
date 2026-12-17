@@ -9,6 +9,56 @@ public enum PasteOutcome: Sendable {
     case copiedFallbackNeedsAccessibility
 }
 
+public enum RemotePasteOutcome: Sendable {
+    case pasted
+    case pastedAndEntered
+    case copied
+    case copiedFallbackNeedsAccessibility
+    case copiedFallbackAppStore
+    case copiedFallbackPrivacy
+    case historyOnly
+
+    public var wireValue: String {
+        switch self {
+        case .pasted: return "pasted"
+        case .pastedAndEntered: return "pasted_and_entered"
+        case .copied: return "copied"
+        case .copiedFallbackNeedsAccessibility: return "copied_fallback_accessibility"
+        case .copiedFallbackAppStore: return "copied_fallback_appstore"
+        case .copiedFallbackPrivacy: return "copied_fallback_privacy"
+        case .historyOnly: return "history_only"
+        }
+    }
+
+    public var hudSymbol: String {
+        switch self {
+        case .pasted, .pastedAndEntered: return "keyboard.fill"
+        case .copied, .copiedFallbackNeedsAccessibility, .copiedFallbackAppStore, .copiedFallbackPrivacy:
+            return "doc.on.clipboard.fill"
+        case .historyOnly: return "clock.arrow.circlepath"
+        }
+    }
+
+    public func hudMessage(language: ResolvedLanguage) -> String {
+        switch self {
+        case .pasted:
+            return L10n.string("sync.outcome.pasted", language: language)
+        case .pastedAndEntered:
+            return L10n.string("sync.outcome.pasted_entered", language: language)
+        case .copied:
+            return L10n.string("sync.outcome.copied", language: language)
+        case .copiedFallbackNeedsAccessibility:
+            return L10n.string("sync.outcome.copied_need_ax", language: language)
+        case .copiedFallbackAppStore:
+            return L10n.string("sync.outcome.copied", language: language)
+        case .copiedFallbackPrivacy:
+            return L10n.string("sync.outcome.copied_privacy", language: language)
+        case .historyOnly:
+            return L10n.string("sync.outcome.history_only", language: language)
+        }
+    }
+}
+
 /// Lazy pasteboard data provider so legacy AppKit apps requesting TIFF still receive it on demand
 /// without blocking the main thread or Mach IPC with 4-20 MB uncompressed TIFF blobs upfront.
 private final class ImagePasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
@@ -263,6 +313,56 @@ public final class PasteService {
         #endif
     }
 
+    /// Handles an item arriving from a paired LAN Sync phone: optionally writes to pasteboard and
+    /// dispatches synthetic `⌘V` (plus optional Return key) directly into the currently focused app.
+    @discardableResult
+    public func performRemoteAction(
+        item: ClipboardItem,
+        receiveAction: RemoteReceiveAction,
+        autoEnter: Bool,
+        onSelfWrite: ((Int) -> Void)? = nil
+    ) -> RemotePasteOutcome {
+        if receiveAction == .historyOnly {
+            return .historyOnly
+        }
+
+        let written = writeToPasteboard(
+            item: item,
+            plainTextOnly: false,
+            onSelfWrite: onSelfWrite
+        )
+        guard written else { return .historyOnly }
+
+        guard receiveAction == .pasteDirectly else {
+            return .copied
+        }
+
+        #if APP_STORE
+        return .copiedFallbackAppStore
+        #else
+        guard AXIsProcessTrusted() else {
+            return .copiedFallbackNeedsAccessibility
+        }
+
+        // Privacy safety guard: never auto-paste into ignored/password-manager apps.
+        if let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           settings.ignoredBundleIDs.contains(where: { $0.caseInsensitiveCompare(frontBundle) == .orderedSame }) {
+            return .copiedFallbackPrivacy
+        }
+
+        let pasteDelay: TimeInterval = (item.type == .image) ? 0.065 : 0.035
+        DispatchQueue.main.asyncAfter(deadline: .now() + pasteDelay) {
+            Self.postCommandV()
+            if autoEnter {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) {
+                    Self.postReturnKey()
+                }
+            }
+        }
+        return autoEnter ? .pastedAndEntered : .pasted
+        #endif
+    }
+
     #if !APP_STORE
     private static func postLeftClick(at point: CGPoint) {
         let source = CGEventSource(stateID: .privateState)
@@ -316,6 +416,23 @@ public final class PasteService {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.015) {
             vUp.post(tap: .cgSessionEventTap)
             cmdUp.post(tap: .cgSessionEventTap)
+        }
+    }
+
+    private static func postReturnKey() {
+        let source = CGEventSource(stateID: .privateState)
+        source?.localEventsSuppressionInterval = 0.0
+
+        let returnKeyCode = CGKeyCode(kVK_Return)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: returnKeyCode, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: returnKeyCode, keyDown: false) else {
+            return
+        }
+        down.flags = []
+        up.flags = []
+        down.post(tap: .cgSessionEventTap)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
+            up.post(tap: .cgSessionEventTap)
         }
     }
     #endif

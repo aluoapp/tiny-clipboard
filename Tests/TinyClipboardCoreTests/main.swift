@@ -678,5 +678,92 @@ runTest("中文拼音/首字母直搜 + 渐进式剪枝微秒级压测") {
     try check(narrowUs < 15_000.0, String(format: "Expected < 15000 µs narrowed search, got %.1f µs", narrowUs))
 }
 
+// 14. LAN Sync Pairing URI, HTTP/1.1 parser & RFC 6455 WebSocket codec
+runTest("LAN Sync 配对 URI、HTTP/1.1 解析与 WebSocket 帧编解码") {
+    let payload = LanSyncPairingPayload(
+        deviceId: "mac-mini-01",
+        deviceName: "周辉强的 Mac mini",
+        host: "192.168.1.42",
+        port: 52780,
+        token: "abcdef0123456789abcdef0123456789"
+    )
+    let uri = payload.pairingURI
+    let parsed = LanSyncPairingPayload.parse(uri: uri)
+    try check(parsed == payload, "Pairing URI round-trip mismatch: \(uri)")
+
+    // HTTP POST request with JSON body + Bearer token
+    let body = Data("{\"text\":\"语音输入测试\",\"action\":\"paste_and_enter\"}".utf8)
+    var rawHTTP = Data("POST /v1/text?source=harmony HTTP/1.1\r\nHost: 192.168.1.42:52780\r\nAuthorization: Bearer secret123\r\nContent-Length: \(body.count)\r\n\r\n".utf8)
+    rawHTTP.append(body)
+
+    let halfState = HTTPWireCodec.parseRequest(from: rawHTTP.prefix(rawHTTP.count - 5), maxBodyBytes: 1024)
+    if case .incomplete = halfState {
+        // expected
+    } else {
+        try check(false, "Expected incomplete HTTP state for partial body")
+    }
+
+    let fullState = HTTPWireCodec.parseRequest(from: rawHTTP, maxBodyBytes: 1024)
+    if case .complete(let req) = fullState {
+        try check(req.method == "POST", "Expected POST")
+        try check(req.path == "/v1/text", "Expected /v1/text")
+        try check(req.queryItems["source"] == "harmony", "Expected query param")
+        try check(req.bearerToken == "secret123", "Expected bearer token")
+        let decoded = try JSONDecoder().decode(LanSyncTextRequest.self, from: req.body)
+        try check(decoded.text == "语音输入测试", "Decoded text mismatch")
+        try check(decoded.action == .pasteAndEnter, "Decoded action mismatch")
+    } else {
+        try check(false, "Expected complete HTTP request")
+    }
+
+    // RFC 6455 official test vector for Sec-WebSocket-Accept
+    let rfcAccept = HTTPWireCodec.webSocketAcceptKey(for: "dGhlIHNhbXBsZSBub25jZQ==")
+    try check(rfcAccept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "RFC 6455 Sec-WebSocket-Accept mismatch: \(rfcAccept)")
+
+    // Masked client -> server WebSocket text frame decoding
+    let msg = Array("{\"type\":\"ping\"}".utf8)
+    let mask: [UInt8] = [0x37, 0xfa, 0x21, 0x3d]
+    var frameBytes: [UInt8] = [0x81, UInt8(0x80 | msg.count)]
+    frameBytes.append(contentsOf: mask)
+    for (idx, b) in msg.enumerated() {
+        frameBytes.append(b ^ mask[idx % 4])
+    }
+    var wsBuf = Data(frameBytes)
+    let wsFrame = WebSocketFrameCodec.decodeNextFrame(from: &wsBuf)
+    try check(wsFrame?.opcode == .text, "Expected text opcode")
+    try check(wsFrame.flatMap { String(data: $0.payload, encoding: .utf8) } == "{\"type\":\"ping\"}", "Unmasked payload mismatch")
+    try check(wsBuf.isEmpty, "Buffer should be drained after decoding frame")
+}
+
+// 15. LAN Sync file name sanitization & non-colliding destination URLs
+runTest("LAN Sync 文件名防路径穿越清洗与重名自动编号") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    try check(
+        LanSyncFileSanitizer.sanitizeFilename("../../etc/passwd") == "passwd",
+        "Path traversal should strip parent directories"
+    )
+    try check(
+        LanSyncFileSanitizer.sanitizeFilename("..hidden.pdf") == "hidden.pdf",
+        "Leading dots should be stripped"
+    )
+    try check(
+        LanSyncFileSanitizer.sanitizeFilename("工作报告 2026.pdf") == "工作报告 2026.pdf",
+        "Chinese filename should be preserved"
+    )
+
+    let first = LanSyncFileSanitizer.uniqueDestinationURL(in: tempDir, filename: "report.pdf")
+    try check(first.lastPathComponent == "report.pdf", "First file name mismatch")
+    try Data("1".utf8).write(to: first)
+
+    let second = LanSyncFileSanitizer.uniqueDestinationURL(in: tempDir, filename: "report.pdf")
+    try check(second.lastPathComponent == "report (2).pdf", "Second collision should become report (2).pdf")
+    try Data("2".utf8).write(to: second)
+
+    let third = LanSyncFileSanitizer.uniqueDestinationURL(in: tempDir, filename: "report.pdf")
+    try check(third.lastPathComponent == "report (3).pdf", "Third collision should become report (3).pdf")
+}
+
 print("Result: \(passed) passed, \(failed) failed.")
 exit(failed == 0 ? 0 : 1)

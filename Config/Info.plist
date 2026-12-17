@@ -37,6 +37,12 @@
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Clipo uses your local Wi-Fi network to receive text and images directly from your paired phone without cloud servers.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_clipo-sync._tcp</string>
+    </array>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
     <key>NSSupportsSuddenTermination</key>

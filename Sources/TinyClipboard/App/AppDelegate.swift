@@ -13,6 +13,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var uniformArrangeFloatsMenuItem: NSMenuItem?
     private var toggleOrbFloatsMenuItem: NSMenuItem?
     private var closeFloatsMenuItem: NSMenuItem?
+    private var lanSyncMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
     private var settingsMenuItem: NSMenuItem?
     private var clearMenuItem: NSMenuItem?
@@ -28,6 +29,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store: ClipboardStore!
     private var panelController: PanelController!
     private var floatingCardManager: FloatingCardManager!
+    private var lanSyncServer: LanSyncServer!
+    private var remoteIngestCoordinator: RemoteIngestCoordinator!
     private let settingsWindowController = SettingsWindowController()
     private var cancellables: Set<AnyCancellable> = []
 
@@ -63,10 +66,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         monitor.start()
         store.applyRetentionPolicyNow()
+        if settings.lanSyncEnabled {
+            lanSyncServer.start()
+        }
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
         DistributedNotificationCenter.default().removeObserver(self)
+        lanSyncServer?.stop()
         floatingCardManager?.closeAll()
         monitor?.stop()
         hotkeyManager?.unregister()
@@ -129,6 +136,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             monitor.onItemCaptured = { [weak self] capturedItem in
                 self?.store.ingestLiveItem(capturedItem)
             }
+
+            self.lanSyncServer = LanSyncServer(settings: settings)
+            self.remoteIngestCoordinator = RemoteIngestCoordinator(
+                settings: settings,
+                database: database,
+                imageStore: imageStore,
+                pasteService: pasteService,
+                store: store,
+                monitor: monitor,
+                hotkeyManager: hotkeyManager,
+                server: lanSyncServer
+            )
 
             return true
         } catch {
@@ -226,6 +245,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(pauseItem)
         self.pauseMenuItem = pauseItem
 
+        let lanSyncItem = NSMenuItem(title: "", action: #selector(toggleLanSyncAction), keyEquivalent: "")
+        lanSyncItem.target = self
+        menu.addItem(lanSyncItem)
+        self.lanSyncMenuItem = lanSyncItem
+
         menu.addItem(.separator())
 
         let settingsItem = NSMenuItem(title: "", action: #selector(openSettingsAction), keyEquivalent: ",")
@@ -267,6 +291,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.isMonitoringPaused ? "menu.resume" : "menu.pause",
             language: lang
         )
+        if settings.lanSyncEnabled {
+            let onlineCount = lanSyncServer?.connectedDevices.count ?? 0
+            lanSyncMenuItem?.title = onlineCount > 0
+                ? L10n.format("menu.lan_sync_on_clients", language: lang, onlineCount)
+                : L10n.string("menu.lan_sync_on", language: lang)
+        } else {
+            lanSyncMenuItem?.title = L10n.string("menu.lan_sync_off", language: lang)
+        }
         settingsMenuItem?.title = L10n.string("menu.settings", language: lang)
         clearMenuItem?.title = L10n.string("menu.clear_unpinned", language: lang)
         quitMenuItem?.title = L10n.string("menu.quit", language: lang)
@@ -302,6 +334,27 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
 
         settings.$language
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshLocalizedMenuTitles()
+            }
+            .store(in: &cancellables)
+
+        settings.$lanSyncEnabled
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] enabled in
+                guard let self else { return }
+                if enabled {
+                    self.lanSyncServer.start()
+                } else {
+                    self.lanSyncServer.stop()
+                }
+                self.refreshLocalizedMenuTitles()
+            }
+            .store(in: &cancellables)
+
+        lanSyncServer.$connectedDevices
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.refreshLocalizedMenuTitles()
@@ -363,6 +416,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.isMonitoringPaused.toggle()
     }
 
+    @objc private func toggleLanSyncAction() {
+        settings.lanSyncEnabled.toggle()
+    }
+
     @objc private func openSettingsAction() {
         openSettings()
     }
@@ -379,6 +436,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindowController.show(
             store: store,
             settings: settings,
+            lanSyncServer: lanSyncServer,
             onHotkeyChanged: { [weak self] newConfig in
                 self?.hotkeyManager.register(newConfig) ?? false
             },

@@ -9,6 +9,7 @@ final class SettingsViewModel: ObservableObject {
     @Published var hotkeyAppliedBanner: String?
     @Published var newBundleID = ""
     @Published var showClearAllConfirm = false
+    @Published var copiedPairURIBanner = false
     private var recorderMonitor: Any?
     private var onRecordingChanged: ((Bool) -> Void)?
     private var bannerClearWork: DispatchWorkItem?
@@ -70,6 +71,7 @@ final class SettingsViewModel: ObservableObject {
 struct SettingsView: View {
     @ObservedObject var store: ClipboardStore
     @ObservedObject var settings: AppSettings
+    @ObservedObject var lanSyncServer: LanSyncServer
     @ObservedObject var viewModel: SettingsViewModel
     let onHotkeyChanged: (HotkeyConfig) -> Bool
     let onHotkeyRecordingChanged: (Bool) -> Void
@@ -91,6 +93,9 @@ struct SettingsView: View {
                 floatingTab
                     .tabItem { Label(t("settings.tab.floating"), systemImage: "pip.enter") }
 
+                phoneSyncTab
+                    .tabItem { Label(t("settings.tab.sync"), systemImage: "iphone.and.arrow.forward") }
+
                 storageTab
                     .tabItem { Label(t("settings.tab.storage"), systemImage: "internaldrive") }
 
@@ -99,9 +104,10 @@ struct SettingsView: View {
             }
             .padding(14)
         }
-        .frame(width: 540, height: 500)
+        .frame(width: 580, height: 540)
         .onAppear {
             store.refreshStatus()
+            lanSyncServer.refreshLocalIP()
         }
         .onDisappear {
             viewModel.stopRecording()
@@ -473,6 +479,322 @@ struct SettingsView: View {
             }
             Button(t("settings.cleanup.cancel"), role: .cancel) {}
         }
+    }
+
+    // MARK: - Phone Sync (LAN)
+
+    private var phoneSyncTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Master enable toggle + live status
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(t("settings.sync.enable_title"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text(t("settings.sync.enable_desc"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer()
+                        Toggle("", isOn: $settings.lanSyncEnabled)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                    }
+
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(lanSyncServer.isRunning ? Color.green : Color.secondary.opacity(0.45))
+                            .frame(width: 8, height: 8)
+                        Text(lanSyncServer.isRunning ? t("settings.sync.status_running") : t("settings.sync.status_stopped"))
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text("·")
+                            .foregroundStyle(.secondary)
+                        if lanSyncServer.connectedDevices.isEmpty {
+                            Text(t("settings.sync.devices_none"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text(L10n.format("settings.sync.devices_online", language: lang, lanSyncServer.connectedDevices.count))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.green)
+                        }
+                        Spacer()
+                    }
+
+                    if let err = lanSyncServer.lastError, !err.isEmpty {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                    }
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                )
+
+                // Pairing QR Code Card
+                if settings.lanSyncEnabled {
+                    HStack(alignment: .top, spacing: 14) {
+                        Group {
+                            if let payload = lanSyncServer.pairingPayload,
+                               let qrImage = LanSyncServer.generateQRCodeImage(from: payload.pairingURI, size: 124) {
+                                Image(nsImage: qrImage)
+                                    .interpolation(.none)
+                                    .resizable()
+                                    .frame(width: 124, height: 124)
+                                    .padding(6)
+                                    .background(Color.white)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .shadow(color: Color.black.opacity(0.08), radius: 4, y: 1)
+                            } else {
+                                VStack(spacing: 6) {
+                                    Image(systemName: "wifi.slash")
+                                        .font(.system(size: 24))
+                                        .foregroundStyle(.secondary)
+                                    Text(t("settings.sync.no_wifi"))
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                }
+                                .frame(width: 136, height: 136)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(Color.primary.opacity(0.05))
+                                )
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(t("settings.sync.qr_title"))
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(t("settings.sync.qr_desc"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text(t("settings.sync.address_label") + ":")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                    Text("\(lanSyncServer.localIPv4 ?? "—"):\(lanSyncServer.activePort)")
+                                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                        .textSelection(.enabled)
+                                }
+                                HStack(spacing: 6) {
+                                    Text(t("settings.sync.token_label") + ":")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                    Text(String(settings.lanSyncToken.prefix(12)) + "…")
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                }
+                            }
+
+                            HStack(spacing: 8) {
+                                Button(viewModel.copiedPairURIBanner ? t("settings.sync.copied_uri") : t("settings.sync.copy_uri")) {
+                                    if let uri = lanSyncServer.pairingPayload?.pairingURI {
+                                        store.pasteService.copyAuxiliaryString(uri, onSelfWrite: store.onSelfPasteboardWrite)
+                                        viewModel.copiedPairURIBanner = true
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                                            viewModel.copiedPairURIBanner = false
+                                        }
+                                    }
+                                }
+                                .controlSize(.small)
+                                .disabled(lanSyncServer.pairingPayload == nil)
+
+                                Button(t("settings.sync.refresh_ip")) {
+                                    lanSyncServer.refreshLocalIP()
+                                }
+                                .controlSize(.small)
+
+                                Button(t("settings.sync.reset_token")) {
+                                    settings.regenerateLanSyncToken()
+                                    lanSyncServer.disconnectAllClients()
+                                }
+                                .controlSize(.small)
+                            }
+                            .padding(.top, 2)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(12)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+                }
+
+                // Incoming behavior settings
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(t("settings.sync.section_behavior"))
+                        .font(.system(size: 12.5, weight: .semibold))
+
+                    if BuildChannel.isAppStore {
+                        HStack(spacing: 8) {
+                            Image(systemName: "info.circle.fill")
+                                .foregroundStyle(.blue)
+                            Text(t("settings.sync.appstore_note"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.blue.opacity(0.08))
+                        )
+                    } else if !store.accessibilityTrusted {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                            Text(t("settings.sync.ax_needed"))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Button(t("settings.sync.ax_grant")) {
+                                store.pasteService.requestAccessibilityPermission()
+                                store.pasteService.openAccessibilitySettings()
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.orange.opacity(0.10))
+                        )
+                    }
+
+                    let availableActions: [RemoteReceiveAction] = BuildChannel.isAppStore
+                        ? [.copyOnly, .historyOnly]
+                        : RemoteReceiveAction.allCases
+
+                    HStack {
+                        Text(t("settings.sync.text_action"))
+                            .font(.system(size: 12.5))
+                        Spacer()
+                        Picker("", selection: $settings.lanSyncTextAction) {
+                            ForEach(availableActions) { action in
+                                Text(action.title(in: lang)).tag(action)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 210)
+                    }
+
+                    HStack {
+                        Text(t("settings.sync.image_action"))
+                            .font(.system(size: 12.5))
+                        Spacer()
+                        Picker("", selection: $settings.lanSyncImageAction) {
+                            ForEach(availableActions) { action in
+                                Text(action.title(in: lang)).tag(action)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 210)
+                    }
+
+                    if !BuildChannel.isAppStore {
+                        Toggle(t("settings.sync.allow_auto_enter"), isOn: $settings.lanSyncAllowAutoEnter)
+                            .font(.system(size: 12.5))
+                    }
+
+                    Toggle(t("settings.sync.show_hud"), isOn: $settings.lanSyncShowHUD)
+                        .font(.system(size: 12.5))
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                )
+
+                // File & Image Save Directory Card
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(t("settings.sync.section_save_dir"))
+                        .font(.system(size: 12.5, weight: .semibold))
+
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder.fill")
+                            .foregroundStyle(Color.accentColor)
+                        Text(settings.lanSyncSaveDirectoryDisplayPath)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+
+                    HStack(spacing: 8) {
+                        Button(t("settings.sync.choose_folder")) {
+                            pickSaveDirectory()
+                        }
+                        .controlSize(.small)
+
+                        Button(t("settings.sync.open_folder")) {
+                            openSaveDirectoryInFinder()
+                        }
+                        .controlSize(.small)
+
+                        if !settings.lanSyncSaveDirectoryPath.isEmpty {
+                            Button(t("settings.sync.reset_folder")) {
+                                settings.resetLanSyncSaveDirectory()
+                            }
+                            .controlSize(.small)
+                        }
+                        Spacer()
+                    }
+
+                    Toggle(t("settings.sync.save_images_toggle"), isOn: $settings.lanSyncSaveImagesToFolder)
+                        .font(.system(size: 12.5))
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                )
+            }
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+        }
+    }
+
+    private func pickSaveDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = t("settings.sync.choose_folder_title")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        let current = settings.resolvedLanSyncSaveDirectoryURL().url
+        panel.directoryURL = FileManager.default.fileExists(atPath: current.path)
+            ? current
+            : current.deletingLastPathComponent()
+        if panel.runModal() == .OK, let url = panel.url {
+            settings.setLanSyncSaveDirectory(url: url)
+        }
+    }
+
+    private func openSaveDirectoryInFinder() {
+        let target = settings.resolvedLanSyncSaveDirectoryURL()
+        let accessed = target.isSecurityScoped ? target.url.startAccessingSecurityScopedResource() : false
+        defer {
+            if accessed {
+                target.url.stopAccessingSecurityScopedResource()
+            }
+        }
+        try? FileManager.default.createDirectory(at: target.url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(target.url)
     }
 
     // MARK: - Privacy

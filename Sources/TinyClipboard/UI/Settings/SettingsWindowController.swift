@@ -14,6 +14,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
     public func show(
         store: ClipboardStore,
         settings: AppSettings,
+        lanSyncServer: LanSyncServer,
         onHotkeyChanged: @escaping (HotkeyConfig) -> Bool,
         onHotkeyRecordingChanged: @escaping (Bool) -> Void,
         onLaunchAtLoginChanged: @escaping (Bool) -> Void,
@@ -33,6 +34,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         let rootView = SettingsView(
             store: store,
             settings: settings,
+            lanSyncServer: lanSyncServer,
             viewModel: vm,
             onHotkeyChanged: onHotkeyChanged,
             onHotkeyRecordingChanged: onHotkeyRecordingChanged,
@@ -43,7 +45,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         let hostingController = NSHostingController(rootView: rootView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 500),
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 540),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false

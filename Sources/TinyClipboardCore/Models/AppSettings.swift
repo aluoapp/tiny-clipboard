@@ -131,6 +131,17 @@ public final class AppSettings: ObservableObject {
         static let launchAtLogin = "tc.launchAtLogin"
         static let floatingCardPalette = "tc.floatingCardPalette"
         static let floatingCardSizePreset = "tc.floatingCardSizePreset"
+        static let lanSyncEnabled = "tc.lanSync.enabled"
+        static let lanSyncPort = "tc.lanSync.port"
+        static let lanSyncToken = "tc.lanSync.token"
+        static let lanSyncDeviceId = "tc.lanSync.deviceId"
+        static let lanSyncTextAction = "tc.lanSync.textAction"
+        static let lanSyncImageAction = "tc.lanSync.imageAction"
+        static let lanSyncAllowAutoEnter = "tc.lanSync.allowAutoEnter"
+        static let lanSyncShowHUD = "tc.lanSync.showHUD"
+        static let lanSyncSaveDirectoryPath = "tc.lanSync.saveDirectoryPath"
+        static let lanSyncSaveDirectoryBookmark = "tc.lanSync.saveDirectoryBookmark"
+        static let lanSyncSaveImagesToFolder = "tc.lanSync.saveImagesToFolder"
     }
 
     private let defaults: UserDefaults
@@ -190,12 +201,88 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(floatingCardSizePreset.rawValue, forKey: Keys.floatingCardSizePreset) }
     }
 
+    @Published public var lanSyncEnabled: Bool {
+        didSet { defaults.set(lanSyncEnabled, forKey: Keys.lanSyncEnabled) }
+    }
+
+    @Published public var lanSyncPort: Int {
+        didSet { defaults.set(lanSyncPort, forKey: Keys.lanSyncPort) }
+    }
+
+    @Published public var lanSyncToken: String {
+        didSet { defaults.set(lanSyncToken, forKey: Keys.lanSyncToken) }
+    }
+
+    public let lanSyncDeviceId: String
+
+    @Published public var lanSyncTextAction: RemoteReceiveAction {
+        didSet {
+            let effective = (BuildChannel.isAppStore && lanSyncTextAction == .pasteDirectly) ? .copyOnly : lanSyncTextAction
+            defaults.set(effective.rawValue, forKey: Keys.lanSyncTextAction)
+        }
+    }
+
+    @Published public var lanSyncImageAction: RemoteReceiveAction {
+        didSet {
+            let effective = (BuildChannel.isAppStore && lanSyncImageAction == .pasteDirectly) ? .copyOnly : lanSyncImageAction
+            defaults.set(effective.rawValue, forKey: Keys.lanSyncImageAction)
+        }
+    }
+
+    @Published public var lanSyncAllowAutoEnter: Bool {
+        didSet {
+            let effective = BuildChannel.isAppStore ? false : lanSyncAllowAutoEnter
+            defaults.set(effective, forKey: Keys.lanSyncAllowAutoEnter)
+        }
+    }
+
+    @Published public var lanSyncShowHUD: Bool {
+        didSet { defaults.set(lanSyncShowHUD, forKey: Keys.lanSyncShowHUD) }
+    }
+
+    /// Empty string means use `defaultLanSyncSaveDirectoryURL` (e.g. ~/Downloads/Clipo).
+    @Published public var lanSyncSaveDirectoryPath: String {
+        didSet { defaults.set(lanSyncSaveDirectoryPath, forKey: Keys.lanSyncSaveDirectoryPath) }
+    }
+
+    public var lanSyncSaveDirectoryBookmark: Data? {
+        didSet {
+            if let data = lanSyncSaveDirectoryBookmark {
+                defaults.set(data, forKey: Keys.lanSyncSaveDirectoryBookmark)
+            } else {
+                defaults.removeObject(forKey: Keys.lanSyncSaveDirectoryBookmark)
+            }
+        }
+    }
+
+    @Published public var lanSyncSaveImagesToFolder: Bool {
+        didSet { defaults.set(lanSyncSaveImagesToFolder, forKey: Keys.lanSyncSaveImagesToFolder) }
+    }
+
     public var resolvedLanguage: ResolvedLanguage {
         language.resolved
     }
 
     public var effectivePasteMode: PasteActionMode {
         BuildChannel.isAppStore ? .copyOnly : pasteActionMode
+    }
+
+    public var effectiveLanSyncTextAction: RemoteReceiveAction {
+        if BuildChannel.isAppStore && lanSyncTextAction == .pasteDirectly {
+            return .copyOnly
+        }
+        return lanSyncTextAction
+    }
+
+    public var effectiveLanSyncImageAction: RemoteReceiveAction {
+        if BuildChannel.isAppStore && lanSyncImageAction == .pasteDirectly {
+            return .copyOnly
+        }
+        return lanSyncImageAction
+    }
+
+    public var effectiveLanSyncAllowAutoEnter: Bool {
+        BuildChannel.isAppStore ? false : lanSyncAllowAutoEnter
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -266,6 +353,141 @@ public final class AppSettings: ObservableObject {
         } else {
             self.floatingCardSizePreset = .auto
         }
+
+        self.lanSyncEnabled = defaults.bool(forKey: Keys.lanSyncEnabled)
+
+        let storedPort = defaults.integer(forKey: Keys.lanSyncPort)
+        self.lanSyncPort = (1024...65535).contains(storedPort) ? storedPort : 52780
+
+        if let storedToken = defaults.string(forKey: Keys.lanSyncToken), storedToken.count >= 16 {
+            self.lanSyncToken = storedToken
+        } else {
+            let generated = Self.generateRandomToken()
+            self.lanSyncToken = generated
+            defaults.set(generated, forKey: Keys.lanSyncToken)
+        }
+
+        if let storedDeviceId = defaults.string(forKey: Keys.lanSyncDeviceId), !storedDeviceId.isEmpty {
+            self.lanSyncDeviceId = storedDeviceId
+        } else {
+            let generatedId = UUID().uuidString.lowercased()
+            self.lanSyncDeviceId = generatedId
+            defaults.set(generatedId, forKey: Keys.lanSyncDeviceId)
+        }
+
+        if let rawTextAction = defaults.string(forKey: Keys.lanSyncTextAction),
+           let parsedTextAction = RemoteReceiveAction(rawValue: rawTextAction) {
+            self.lanSyncTextAction = (BuildChannel.isAppStore && parsedTextAction == .pasteDirectly) ? .copyOnly : parsedTextAction
+        } else {
+            self.lanSyncTextAction = BuildChannel.isAppStore ? .copyOnly : .pasteDirectly
+        }
+
+        if let rawImgAction = defaults.string(forKey: Keys.lanSyncImageAction),
+           let parsedImgAction = RemoteReceiveAction(rawValue: rawImgAction) {
+            self.lanSyncImageAction = (BuildChannel.isAppStore && parsedImgAction == .pasteDirectly) ? .copyOnly : parsedImgAction
+        } else {
+            self.lanSyncImageAction = .copyOnly
+        }
+
+        if defaults.object(forKey: Keys.lanSyncAllowAutoEnter) != nil {
+            self.lanSyncAllowAutoEnter = BuildChannel.isAppStore ? false : defaults.bool(forKey: Keys.lanSyncAllowAutoEnter)
+        } else {
+            self.lanSyncAllowAutoEnter = !BuildChannel.isAppStore
+        }
+
+        if defaults.object(forKey: Keys.lanSyncShowHUD) != nil {
+            self.lanSyncShowHUD = defaults.bool(forKey: Keys.lanSyncShowHUD)
+        } else {
+            self.lanSyncShowHUD = true
+        }
+
+        self.lanSyncSaveDirectoryPath = defaults.string(forKey: Keys.lanSyncSaveDirectoryPath) ?? ""
+        self.lanSyncSaveDirectoryBookmark = defaults.data(forKey: Keys.lanSyncSaveDirectoryBookmark)
+
+        if defaults.object(forKey: Keys.lanSyncSaveImagesToFolder) != nil {
+            self.lanSyncSaveImagesToFolder = defaults.bool(forKey: Keys.lanSyncSaveImagesToFolder)
+        } else {
+            self.lanSyncSaveImagesToFolder = true
+        }
+    }
+
+    public static var defaultLanSyncSaveDirectoryURL: URL {
+        if BuildChannel.isAppStore {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            return appSupport
+                .appendingPathComponent("Clipo", isDirectory: true)
+                .appendingPathComponent("Received", isDirectory: true)
+        }
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
+        return downloads.appendingPathComponent("Clipo", isDirectory: true)
+    }
+
+    public var lanSyncSaveDirectoryDisplayPath: String {
+        let resolvedPath = resolvedLanSyncSaveDirectoryURL().url.path
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if resolvedPath.hasPrefix(home) {
+            return "~" + resolvedPath.dropFirst(home.count)
+        }
+        return resolvedPath
+    }
+
+    /// Resolves the save directory URL. If backed by a security-scoped bookmark, `isSecurityScoped` is true
+    /// and the caller must balance `startAccessingSecurityScopedResource()` with `stopAccessingSecurityScopedResource()`.
+    public func resolvedLanSyncSaveDirectoryURL() -> (url: URL, isSecurityScoped: Bool) {
+        if let bookmark = lanSyncSaveDirectoryBookmark {
+            var isStale = false
+            #if APP_STORE
+            let options: URL.BookmarkResolutionOptions = [.withSecurityScope]
+            #else
+            let options: URL.BookmarkResolutionOptions = []
+            #endif
+            if let resolved = try? URL(
+                resolvingBookmarkData: bookmark,
+                options: options,
+                relativeTo: nil,
+                bookmarkDataIsStale: &isStale
+            ) {
+                return (resolved, BuildChannel.isAppStore)
+            }
+        }
+        let trimmed = lanSyncSaveDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return (URL(fileURLWithPath: trimmed, isDirectory: true), false)
+        }
+        return (Self.defaultLanSyncSaveDirectoryURL, false)
+    }
+
+    public func setLanSyncSaveDirectory(url: URL) {
+        lanSyncSaveDirectoryPath = url.path
+        #if APP_STORE
+        lanSyncSaveDirectoryBookmark = try? url.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        #else
+        lanSyncSaveDirectoryBookmark = nil
+        #endif
+    }
+
+    public func resetLanSyncSaveDirectory() {
+        lanSyncSaveDirectoryPath = ""
+        lanSyncSaveDirectoryBookmark = nil
+    }
+
+    public func regenerateLanSyncToken() {
+        lanSyncToken = Self.generateRandomToken()
+    }
+
+    private static func generateRandomToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if status == errSecSuccess {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        return UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     }
 
     public func addIgnoredBundleID(_ bundleID: String) {
