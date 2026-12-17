@@ -237,6 +237,7 @@ struct FloatingCardView: View {
     let onResizePreset: (FloatingCardSizePreset) -> Void
     let onUniformAllToThisSize: () -> Void
     let onArrangeAll: () -> Void
+    let onMinimizeAllToOrb: () -> Void
     let onClose: () -> Void
     let onCloseAll: () -> Void
 
@@ -385,7 +386,16 @@ struct FloatingCardView: View {
                     toolTip: L10n.string("float.menu.uniform_all", language: lang),
                     onClick: onUniformAllToThisSize
                 )
-                .frame(width: 21, height: 22)
+                .frame(width: 20, height: 22)
+
+                FirstClickIconButton(
+                    symbolName: "minus",
+                    tintColor: headerForegroundNS,
+                    hoverFillColor: headerButtonHoverNS,
+                    toolTip: L10n.string("float.minimize_orb", language: lang),
+                    onClick: onMinimizeAllToOrb
+                )
+                .frame(width: 20, height: 22)
 
                 FirstClickIconButton(
                     symbolName: viewModel.didJustCopy ? "checkmark" : "doc.on.doc",
@@ -397,7 +407,7 @@ struct FloatingCardView: View {
                         viewModel.flashCopiedFeedback()
                     }
                 )
-                .frame(width: 21, height: 22)
+                .frame(width: 20, height: 22)
 
                 FirstClickIconButton(
                     symbolName: "xmark",
@@ -406,7 +416,7 @@ struct FloatingCardView: View {
                     toolTip: L10n.string("float.close", language: lang),
                     onClick: onClose
                 )
-                .frame(width: 21, height: 22)
+                .frame(width: 20, height: 22)
             }
             .padding(.trailing, 5)
         }
@@ -465,6 +475,7 @@ struct FloatingCardView: View {
                 onResizePreset: onResizePreset,
                 onUniformAllToThisSize: onUniformAllToThisSize,
                 onArrangeAll: onArrangeAll,
+                onMinimizeAllToOrb: onMinimizeAllToOrb,
                 onClose: onClose,
                 onCloseAll: onCloseAll,
                 language: lang

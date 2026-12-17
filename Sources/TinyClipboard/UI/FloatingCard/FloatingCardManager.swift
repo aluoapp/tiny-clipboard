@@ -3,9 +3,8 @@ import Combine
 import SwiftUI
 import TinyClipboardCore
 
-/// Manages one or multiple always-on-top desktop floating clipboard cards.
-/// Assigns distinct titlebar colors from the active palette, supports live hot-reloading of palettes,
-/// quick size presets, one-click uniform sizing, tidy screen-edge arrangement, and clean teardown.
+/// Manages one or multiple always-on-top desktop floating clipboard cards,
+/// plus the collapsible Floating Minimize Orb and glued vertical snap-stack layout.
 @MainActor
 public final class FloatingCardManager {
     private struct CardEntry {
@@ -21,6 +20,12 @@ public final class FloatingCardManager {
     private var cascadeStep: Int = 0
     private var nextColorIndex: Int = 0
     private var cancellables: Set<AnyCancellable> = []
+
+    // Collapsible Floating Orb state
+    private var orbPanel: FloatingOrbPanel?
+    private var orbViewModel: FloatingOrbViewModel?
+    private var savedOrbOrigin: NSPoint?
+    public private(set) var isCollapsedToOrb: Bool = false
 
     public var onCopyItem: ((ClipboardItem) -> Void)?
     public var onDoubleClickItem: ((ClipboardItem) -> Void)?
@@ -45,6 +50,7 @@ public final class FloatingCardManager {
                 for entry in self.entries.values {
                     entry.viewModel.language = resolved
                 }
+                self.orbViewModel?.language = resolved
             }
             .store(in: &cancellables)
 
@@ -55,13 +61,18 @@ public final class FloatingCardManager {
                 for entry in self.entries.values {
                     entry.viewModel.palette = newPalette
                 }
+                self.orbViewModel?.palette = newPalette
             }
             .store(in: &cancellables)
     }
 
     /// Pops out `item` as a free-floating always-on-top desktop card.
-    /// If `item` is already floating, brings it to front and highlights it instead of duplicating.
+    /// If cards were collapsed into the floating orb, automatically restores them so the new card is visible.
     public func float(item: ClipboardItem, avoidFrame: NSRect? = nil) {
+        if isCollapsedToOrb {
+            restoreAllFromOrb(snapStack: false)
+        }
+
         if let existing = entries[item.id] {
             existing.panel.orderFrontRegardless()
             existing.viewModel.pulseHighlight()
@@ -112,6 +123,9 @@ public final class FloatingCardManager {
             onArrangeAll: { [weak self] in
                 self?.arrangeAllCards(uniformSize: nil)
             },
+            onMinimizeAllToOrb: { [weak self] in
+                self?.minimizeAllToOrb(anchorCardID: itemID)
+            },
             onClose: { [weak self] in
                 self?.close(id: itemID)
             },
@@ -142,7 +156,123 @@ public final class FloatingCardManager {
         onCountChanged?(entries.count)
     }
 
-    // MARK: - Color & Size Quick Actions
+    // MARK: - Collapsible Floating Orb (Minimize & Restore All Cards)
+
+    public func minimizeAllToOrb(anchorCardID: UUID? = nil) {
+        guard !entries.isEmpty, !isCollapsedToOrb else { return }
+        isCollapsedToOrb = true
+
+        let anchorFrame = anchorCardID.flatMap { entries[$0]?.panel.frame }
+            ?? creationOrder.first.flatMap { entries[$0]?.panel.frame }
+
+        for entry in entries.values {
+            entry.panel.orderOut(nil)
+        }
+
+        let orbOrigin = resolvedOrbOrigin(anchorFrame: anchorFrame)
+        ensureOrbPanel(at: orbOrigin)
+        orbViewModel?.count = entries.count
+        orbViewModel?.language = settings.resolvedLanguage
+        orbViewModel?.palette = settings.floatingCardPalette
+
+        if let orb = orbPanel {
+            orb.setFrameOrigin(orbOrigin)
+            orb.alphaValue = 0
+            orb.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                orb.animator().alphaValue = 1
+            }
+        }
+
+        onCountChanged?(entries.count)
+    }
+
+    public func restoreAllFromOrb(snapStack: Bool = false) {
+        guard isCollapsedToOrb else { return }
+        isCollapsedToOrb = false
+        orbPanel?.orderOut(nil)
+
+        let ordered = creationOrder.compactMap { entries[$0] }
+        for entry in ordered {
+            entry.panel.alphaValue = 0
+            entry.panel.orderFrontRegardless()
+        }
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            for entry in ordered {
+                entry.panel.animator().alphaValue = 1
+            }
+        }
+
+        if snapStack {
+            uniformAndArrangeAll()
+        }
+
+        onCountChanged?(entries.count)
+    }
+
+    private func ensureOrbPanel(at origin: NSPoint) {
+        if orbPanel != nil { return }
+        let vm = FloatingOrbViewModel(
+            count: entries.count,
+            language: settings.resolvedLanguage,
+            palette: settings.floatingCardPalette
+        )
+        let orbView = FloatingOrbView(
+            viewModel: vm,
+            onClick: { [weak self] in
+                self?.restoreAllFromOrb(snapStack: false)
+            },
+            onRestoreAndStack: { [weak self] in
+                self?.restoreAllFromOrb(snapStack: true)
+            },
+            onCloseAll: { [weak self] in
+                self?.closeAll()
+            },
+            onPositionChanged: { [weak self] newOrigin in
+                self?.savedOrbOrigin = newOrigin
+            }
+        )
+        let panel = FloatingOrbPanel(origin: origin)
+        let hostingView = NSHostingView(rootView: orbView)
+        hostingView.autoresizingMask = [.width, .height]
+        panel.contentView = hostingView
+        self.orbViewModel = vm
+        self.orbPanel = panel
+    }
+
+    private func resolvedOrbOrigin(anchorFrame: NSRect?) -> NSPoint {
+        let size = FloatingOrbPanel.orbSize
+        if let saved = savedOrbOrigin,
+           NSScreen.screens.contains(where: { $0.visibleFrame.intersects(NSRect(origin: saved, size: size)) }) {
+            return saved
+        }
+        let mouseLoc = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouseLoc, $0.frame, false) }
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let targetX: CGFloat
+        let targetY: CGFloat
+        if let anchor = anchorFrame {
+            targetX = anchor.maxX - size.width
+            targetY = anchor.maxY - size.height
+        } else {
+            targetX = visible.maxX - size.width - 20
+            targetY = visible.maxY - size.height - 20
+        }
+
+        let clampedX = max(visible.minX + 8, min(targetX, visible.maxX - size.width - 8))
+        let clampedY = max(visible.minY + 8, min(targetY, visible.maxY - size.height - 8))
+        return NSPoint(x: round(clampedX), y: round(clampedY))
+    }
+
+    // MARK: - Color, Size & Glued Vertical Snap-Stack Quick Actions
 
     public func cycleColor(id: UUID) {
         guard let entry = entries[id] else { return }
@@ -178,75 +308,131 @@ public final class FloatingCardManager {
         resizeCard(id: id, to: NSSize(width: dim.width, height: dim.height))
     }
 
-    /// Resizes EVERY open floating card to match the exact width & height of `id`!
+    /// Unifies EVERY open floating card to `id`'s exact size AND snaps them vertically into a tight,
+    /// edge-to-edge aligned column right where the cards sit (Image 1 -> Image 2!).
     public func uniformAllCardsToMatch(id: UUID) {
         guard let reference = entries[id] else { return }
-        uniformAllCards(to: reference.panel.frame.size)
-    }
-
-    /// Resizes EVERY open floating card to a uniform width & height (keeping each card's top-left anchor).
-    public func uniformAllCards(to targetSize: NSSize) {
-        for entry in entries.values {
-            let clamped = clampedSize(targetSize, for: entry.panel)
-            let current = entry.panel.frame
-            let newFrame = NSRect(
-                x: current.minX,
-                y: current.maxY - clamped.height,
-                width: clamped.width,
-                height: clamped.height
-            )
-            entry.panel.setFrame(newFrame, display: true, animate: true)
+        if isCollapsedToOrb {
+            restoreAllFromOrb(snapStack: false)
         }
+        let targetSize = reference.panel.frame.size
+        let anchorX = reference.panel.frame.minX
+        let screen = reference.panel.screen ?? NSScreen.main ?? NSScreen.screens.first
+        snapStackAllCards(uniformSize: targetSize, anchorLeftX: anchorX, preferredScreen: screen)
     }
 
-    /// Resizes all open cards to the user's configured default size preset (or Standard 300×200 if Auto).
+    /// Resizes & snap-stacks all open cards to the user's configured default size preset (or Standard 300×200).
     public func uniformAllCardsToPreset(_ preset: FloatingCardSizePreset? = nil) {
+        if isCollapsedToOrb {
+            restoreAllFromOrb(snapStack: false)
+        }
         let dim = (preset ?? settings.floatingCardSizePreset).uniformSize
-        uniformAllCards(to: NSSize(width: dim.width, height: dim.height))
+        snapStackAllCards(uniformSize: NSSize(width: dim.width, height: dim.height), anchorLeftX: nil, preferredScreen: nil)
     }
 
-    /// Neatly arranges all open floating cards along the right side of the active screen
-    /// in tidy non-overlapping columns (optionally unifying their size at the same time).
+    /// Neatly snaps all open floating cards vertically into a glued column (gap = 2pt),
+    /// preserving top-to-bottom visual order and wrapping cleanly into a second column if needed.
     public func arrangeAllCards(uniformSize: NSSize? = nil) {
-        let ordered = creationOrder.compactMap { entries[$0] }
-        guard !ordered.isEmpty else { return }
-
-        let mouseLoc = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouseLoc, $0.frame, false) }
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        let margin: CGFloat = 18
-        let gap: CGFloat = 12
-
-        var colRightX = visible.maxX - margin
-        var cursorTopY = visible.maxY - margin
-        var currentColMaxWidth: CGFloat = 0
-
-        for entry in ordered {
-            let size = clampedSize(uniformSize ?? entry.panel.frame.size, for: entry.panel)
-            if cursorTopY - size.height < visible.minY + margin && currentColMaxWidth > 0 {
-                // Start next column to the left
-                colRightX -= (currentColMaxWidth + gap)
-                cursorTopY = visible.maxY - margin
-                currentColMaxWidth = 0
-            }
-
-            let originX = max(visible.minX + margin, colRightX - size.width)
-            let originY = max(visible.minY + margin, cursorTopY - size.height)
-            let targetFrame = NSRect(x: round(originX), y: round(originY), width: size.width, height: size.height)
-            entry.panel.setFrame(targetFrame, display: true, animate: true)
-            entry.panel.orderFrontRegardless()
-
-            cursorTopY = originY - gap
-            currentColMaxWidth = max(currentColMaxWidth, size.width)
+        if isCollapsedToOrb {
+            restoreAllFromOrb(snapStack: false)
         }
+        snapStackAllCards(uniformSize: uniformSize, anchorLeftX: nil, preferredScreen: nil)
     }
 
     public func uniformAndArrangeAll() {
         let dim = settings.floatingCardSizePreset.uniformSize
         arrangeAllCards(uniformSize: NSSize(width: dim.width, height: dim.height))
+    }
+
+    private func snapStackAllCards(
+        uniformSize: NSSize?,
+        anchorLeftX: CGFloat?,
+        preferredScreen: NSScreen?
+    ) {
+        let allEntries = creationOrder.compactMap { entries[$0] }
+        guard !allEntries.isEmpty else { return }
+
+        // Preserve current top-to-bottom visual order on screen so cards feel naturally magnetized together
+        let ordered = allEntries.sorted { lhs, rhs in
+            if abs(lhs.panel.frame.maxY - rhs.panel.frame.maxY) > 6 {
+                return lhs.panel.frame.maxY > rhs.panel.frame.maxY
+            }
+            let lIdx = creationOrder.firstIndex(of: lhs.id) ?? 0
+            let rIdx = creationOrder.firstIndex(of: rhs.id) ?? 0
+            return lIdx < rIdx
+        }
+
+        let mouseLoc = NSEvent.mouseLocation
+        let screen = preferredScreen
+            ?? NSScreen.screens.first { NSMouseInRect(mouseLoc, $0.frame, false) }
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let margin: CGFloat = 14
+        let verticalSnapGap: CGFloat = 2   // Glued vertically edge-to-edge (crisp 2pt seam)
+        let columnGap: CGFloat = 4
+
+        let firstSize = clampedSize(uniformSize ?? ordered[0].panel.frame.size, for: ordered[0].panel)
+        let baseLeftX: CGFloat
+        if let anchorLeftX {
+            baseLeftX = max(visible.minX + margin, min(anchorLeftX, visible.maxX - firstSize.width - margin))
+        } else {
+            baseLeftX = max(visible.minX + margin, visible.maxX - firstSize.width - margin)
+        }
+
+        // Compute total single-column height to decide optimal starting top Y (keep near top card if it fits!)
+        let totalHeight = ordered.reduce(CGFloat(0)) { acc, entry in
+            acc + clampedSize(uniformSize ?? entry.panel.frame.size, for: entry.panel).height
+        } + CGFloat(max(0, ordered.count - 1)) * verticalSnapGap
+
+        let naturalTopY = ordered.first?.panel.frame.maxY ?? (visible.maxY - margin)
+        let startTopY: CGFloat
+        if anchorLeftX != nil && (naturalTopY - totalHeight) >= visible.minY + margin && naturalTopY <= visible.maxY - margin {
+            startTopY = naturalTopY
+        } else {
+            startTopY = visible.maxY - margin
+        }
+
+        var currentColLeftX = baseLeftX
+        var cursorTopY = startTopY
+        var currentColWidth: CGFloat = 0
+        var targetFrames: [(FloatingCardPanel, NSRect)] = []
+        targetFrames.reserveCapacity(ordered.count)
+
+        for entry in ordered {
+            let size = clampedSize(uniformSize ?? entry.panel.frame.size, for: entry.panel)
+            if cursorTopY - size.height < visible.minY + margin && currentColWidth > 0 {
+                // Overflow to adjacent glued column (grow leftward if near right edge, else rightward)
+                let candidateLeft = currentColLeftX - size.width - columnGap
+                if candidateLeft >= visible.minX + margin {
+                    currentColLeftX = candidateLeft
+                } else {
+                    currentColLeftX = min(visible.maxX - size.width - margin, currentColLeftX + currentColWidth + columnGap)
+                }
+                cursorTopY = visible.maxY - margin
+                currentColWidth = 0
+            }
+
+            let x = round(max(visible.minX + margin, min(currentColLeftX, visible.maxX - size.width - margin)))
+            let y = round(max(visible.minY + margin, cursorTopY - size.height))
+            targetFrames.append((entry.panel, NSRect(x: x, y: y, width: size.width, height: size.height)))
+
+            cursorTopY = y - verticalSnapGap
+            currentColWidth = max(currentColWidth, size.width)
+        }
+
+        // Synchronized smooth magnet-snap animation across all cards in one CoreAnimation transaction
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            for (panel, frame) in targetFrames {
+                panel.animator().setFrame(frame, display: true)
+            }
+        }
+        for (panel, _) in targetFrames {
+            panel.orderFrontRegardless()
+        }
     }
 
     public func close(id: UUID) {
@@ -255,16 +441,23 @@ public final class FloatingCardManager {
         entry.panel.orderOut(nil)
         if entries.isEmpty {
             cascadeStep = 0
+            isCollapsedToOrb = false
+            orbPanel?.orderOut(nil)
+        } else {
+            orbViewModel?.count = entries.count
         }
         onCountChanged?(entries.count)
     }
 
     public func closeAll() {
-        guard !entries.isEmpty else { return }
+        let hadAny = !entries.isEmpty || isCollapsedToOrb
+        guard hadAny else { return }
         let panels = entries.values.map { $0.panel }
         entries.removeAll()
         creationOrder.removeAll()
         cascadeStep = 0
+        isCollapsedToOrb = false
+        orbPanel?.orderOut(nil)
         for panel in panels {
             panel.orderOut(nil)
         }

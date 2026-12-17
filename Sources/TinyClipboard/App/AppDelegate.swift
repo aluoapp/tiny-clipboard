@@ -11,6 +11,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private var openMenuItem: NSMenuItem?
     private var uniformArrangeFloatsMenuItem: NSMenuItem?
+    private var toggleOrbFloatsMenuItem: NSMenuItem?
     private var closeFloatsMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
     private var settingsMenuItem: NSMenuItem?
@@ -208,6 +209,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(uniformArrangeItem)
         self.uniformArrangeFloatsMenuItem = uniformArrangeItem
 
+        let toggleOrbItem = NSMenuItem(title: "", action: #selector(toggleOrbFloatsAction), keyEquivalent: "")
+        toggleOrbItem.target = self
+        toggleOrbItem.isHidden = true
+        menu.addItem(toggleOrbItem)
+        self.toggleOrbFloatsMenuItem = toggleOrbItem
+
         let closeFloatsItem = NSMenuItem(title: "", action: #selector(closeAllFloatsAction), keyEquivalent: "")
         closeFloatsItem.target = self
         closeFloatsItem.isHidden = true
@@ -247,8 +254,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let lang = settings.resolvedLanguage
         openMenuItem?.title = L10n.format("menu.open", language: lang, settings.hotkey.displayString)
         let floatCount = floatingCardManager?.openCount ?? 0
+        let collapsed = floatingCardManager?.isCollapsedToOrb ?? false
         uniformArrangeFloatsMenuItem?.title = L10n.string("menu.uniform_arrange_floats", language: lang)
-        uniformArrangeFloatsMenuItem?.isHidden = (floatCount == 0)
+        uniformArrangeFloatsMenuItem?.isHidden = (floatCount == 0 || collapsed)
+        toggleOrbFloatsMenuItem?.title = collapsed
+            ? L10n.format("menu.restore_floats", language: lang, floatCount)
+            : L10n.string("menu.minimize_floats", language: lang)
+        toggleOrbFloatsMenuItem?.isHidden = (floatCount == 0)
         closeFloatsMenuItem?.title = L10n.format("menu.close_floats", language: lang, floatCount)
         closeFloatsMenuItem?.isHidden = (floatCount == 0)
         pauseMenuItem?.title = L10n.string(
@@ -333,6 +345,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func uniformArrangeFloatsAction() {
         floatingCardManager.uniformAndArrangeAll()
+    }
+
+    @objc private func toggleOrbFloatsAction() {
+        if floatingCardManager.isCollapsedToOrb {
+            floatingCardManager.restoreAllFromOrb(snapStack: false)
+        } else {
+            floatingCardManager.minimizeAllToOrb()
+        }
     }
 
     @objc private func closeAllFloatsAction() {

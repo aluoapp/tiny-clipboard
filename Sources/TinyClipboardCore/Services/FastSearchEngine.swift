@@ -160,82 +160,84 @@ public final class FastSearchEngine {
             && queryLower.hasPrefix(lastQueryLower)
             && !queryLower.contains("@") // `@` token boundaries can change meaning while typing
 
-        var scored: [(index: Int, item: ClipboardItem, score: Int)] = []
+        var scored: [(index: Int, isPinned: Bool, lastUsedAt: TimeInterval, score: Int)] = []
         scored.reserveCapacity(canNarrow ? max(8, lastMatchedIndices.count) : 64)
 
-        let evaluateIndex: (Int) -> Void = { idx in
-            let entry = self.entries[idx]
-            guard self.matchesFilter(entry.item, filter: filter) else { return }
-            var totalScore = 0
+        entries.withUnsafeBufferPointer { buf in
+            let evaluateIndex: (Int) -> Void = { idx in
+                let entry = buf[idx]
+                guard self.matchesFilter(entry.item, filter: filter) else { return }
+                var totalScore = 0
 
-            for token in tokens {
-                var tokenScore = 0
-                if token.sourceOnly {
-                    if Self.hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
-                        tokenScore = 90
-                    } else if Self.containsBytesSIMD(entry.sourceBytes, needle: token.bytes) {
-                        tokenScore = 65
-                    } else if token.isASCII && token.bytes.count >= 2 && token.bytes.count <= 16,
-                              let fuzzyApp = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
-                        tokenScore = fuzzyApp
-                    }
-                } else {
-                    if Self.hasPrefixBytes(entry.titleBytes, prefix: token.bytes) {
-                        tokenScore = 100
-                    } else if Self.containsBytesSIMD(entry.titleBytes, needle: token.bytes) {
-                        tokenScore = 75
-                    }
-
-                    if tokenScore == 0, Self.containsBytesSIMD(entry.textBytes, needle: token.bytes) {
-                        tokenScore = 55
-                    }
-
-                    // Chinese Pinyin & initials match (ASCII queries like "jtb" or "jiantieban" -> "剪贴板")
-                    if tokenScore == 0, token.isASCII, !entry.pinyinInitialsBytes.isEmpty {
-                        if Self.hasPrefixBytes(entry.pinyinInitialsBytes, prefix: token.bytes) {
-                            tokenScore = 72
-                        } else if Self.containsBytesSIMD(entry.pinyinInitialsBytes, needle: token.bytes) {
-                            tokenScore = 62
-                        } else if Self.containsBytesSIMD(entry.pinyinFullBytes, needle: token.bytes) {
-                            tokenScore = 58
-                        }
-                    }
-
-                    if tokenScore < 65, Self.hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
-                        tokenScore = max(tokenScore, 65)
-                    } else if tokenScore < 45, Self.containsBytesSIMD(entry.sourceBytes, needle: token.bytes) {
-                        tokenScore = max(tokenScore, 45)
-                    }
-
-                    if tokenScore == 0, !entry.filesBytes.isEmpty, Self.containsBytesSIMD(entry.filesBytes, needle: token.bytes) {
-                        tokenScore = 50
-                    }
-
-                    if tokenScore == 0, token.isASCII, token.bytes.count >= 2, token.bytes.count <= 16 {
-                        if let fuzzy = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.titleBytes) {
-                            tokenScore = fuzzy
-                        } else if let fuzzyApp = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
+                for token in tokens {
+                    var tokenScore = 0
+                    if token.sourceOnly {
+                        if Self.hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
+                            tokenScore = 90
+                        } else if Self.containsBytesSIMD(entry.sourceBytes, needle: token.bytes) {
+                            tokenScore = 65
+                        } else if token.isASCII && token.bytes.count >= 2 && token.bytes.count <= 16,
+                                  let fuzzyApp = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
                             tokenScore = fuzzyApp
                         }
+                    } else {
+                        if Self.hasPrefixBytes(entry.titleBytes, prefix: token.bytes) {
+                            tokenScore = 100
+                        } else if Self.containsBytesSIMD(entry.titleBytes, needle: token.bytes) {
+                            tokenScore = 75
+                        }
+
+                        if tokenScore == 0, Self.containsBytesSIMD(entry.textBytes, needle: token.bytes) {
+                            tokenScore = 55
+                        }
+
+                        // Chinese Pinyin & initials match (ASCII queries like "jtb" or "jiantieban" -> "剪贴板")
+                        if tokenScore == 0, token.isASCII, !entry.pinyinInitialsBytes.isEmpty {
+                            if Self.hasPrefixBytes(entry.pinyinInitialsBytes, prefix: token.bytes) {
+                                tokenScore = 72
+                            } else if Self.containsBytesSIMD(entry.pinyinInitialsBytes, needle: token.bytes) {
+                                tokenScore = 62
+                            } else if Self.containsBytesSIMD(entry.pinyinFullBytes, needle: token.bytes) {
+                                tokenScore = 58
+                            }
+                        }
+
+                        if tokenScore < 65, Self.hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
+                            tokenScore = max(tokenScore, 65)
+                        } else if tokenScore < 45, Self.containsBytesSIMD(entry.sourceBytes, needle: token.bytes) {
+                            tokenScore = max(tokenScore, 45)
+                        }
+
+                        if tokenScore == 0, !entry.filesBytes.isEmpty, Self.containsBytesSIMD(entry.filesBytes, needle: token.bytes) {
+                            tokenScore = 50
+                        }
+
+                        if tokenScore == 0, token.isASCII, token.bytes.count >= 2, token.bytes.count <= 16 {
+                            if let fuzzy = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.titleBytes) {
+                                tokenScore = fuzzy
+                            } else if let fuzzyApp = Self.fuzzyASCIIScore(needle: token.bytes, haystack: entry.sourceBytes) {
+                                tokenScore = fuzzyApp
+                            }
+                        }
                     }
+
+                    if tokenScore == 0 {
+                        return
+                    }
+                    totalScore += tokenScore
                 }
 
-                if tokenScore == 0 {
-                    return
+                scored.append((idx, entry.item.isPinned, entry.item.lastUsedAt.timeIntervalSinceReferenceDate, totalScore))
+            }
+
+            if canNarrow {
+                for idx in lastMatchedIndices where idx < buf.count {
+                    evaluateIndex(idx)
                 }
-                totalScore += tokenScore
-            }
-
-            scored.append((idx, entry.item, totalScore))
-        }
-
-        if canNarrow {
-            for idx in lastMatchedIndices {
-                evaluateIndex(idx)
-            }
-        } else {
-            for idx in 0..<entries.count {
-                evaluateIndex(idx)
+            } else {
+                for idx in 0..<buf.count {
+                    evaluateIndex(idx)
+                }
             }
         }
 
@@ -246,20 +248,20 @@ public final class FastSearchEngine {
         lastMatchedIndices = scored.map(\.index)
 
         scored.sort { lhs, rhs in
-            if lhs.item.isPinned != rhs.item.isPinned {
-                return lhs.item.isPinned && !rhs.item.isPinned
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned && !rhs.isPinned
             }
             if lhs.score != rhs.score {
                 return lhs.score > rhs.score
             }
-            return lhs.item.lastUsedAt > rhs.item.lastUsedAt
+            return lhs.lastUsedAt > rhs.lastUsedAt
         }
 
         let outCount = min(limit, scored.count)
         var out: [ClipboardItem] = []
         out.reserveCapacity(outCount)
         for i in 0..<outCount {
-            out.append(scored[i].item)
+            out.append(entries[scored[i].index].item)
         }
         return out
     }

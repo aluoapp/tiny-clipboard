@@ -51,6 +51,7 @@ public final class ClipboardStore: ObservableObject {
     }
     @Published public var selectedItemID: UUID? {
         didSet {
+            guard !isSyncingSelection else { return }
             syncSelectedItemAndPrewarmAdjacent()
         }
     }
@@ -87,6 +88,7 @@ public final class ClipboardStore: ObservableObject {
     private var lastDeletedBackup: DeletedBackup?
     private var selectedIndexCache: Int = 0
     private var isBatchUpdating = false
+    private var isSyncingSelection = false
     private var hasPromptedAccessibilityThisSession = false
     private var toastClearWorkItem: DispatchWorkItem?
     private var cancellables: Set<AnyCancellable> = []
@@ -193,7 +195,9 @@ public final class ClipboardStore: ObservableObject {
             prewarmVisibleThumbnails()
             return
         }
+        isSyncingSelection = true
         selectedItemID = results.first?.id
+        isSyncingSelection = false
         syncSelectedItemAndPrewarmAdjacent()
         prewarmVisibleThumbnails()
     }

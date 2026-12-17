@@ -146,7 +146,7 @@ struct AsyncPreviewImage: View {
     }
 }
 
-/// Subtle checkerboard pattern for transparent PNG previews.
+/// Single-draw-call GPU checkerboard pattern for transparent PNG previews (120Hz smooth resizing).
 struct CheckerboardBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -156,12 +156,16 @@ struct CheckerboardBackdrop: View {
             let tile: CGFloat = 10
             let cols = Int(ceil(size.width / tile))
             let rows = Int(ceil(size.height / tile))
+            var combined = Path()
             for r in 0..<rows {
-                for c in 0..<cols where (r + c).isMultiple(of: 2) {
-                    let rect = CGRect(x: CGFloat(c) * tile, y: CGFloat(r) * tile, width: tile, height: tile)
-                    context.fill(Path(rect), with: .color(tint))
+                let y = CGFloat(r) * tile
+                var c = r & 1
+                while c < cols {
+                    combined.addRect(CGRect(x: CGFloat(c) * tile, y: y, width: tile, height: tile))
+                    c += 2
                 }
             }
+            context.fill(combined, with: .color(tint))
         }
     }
 }

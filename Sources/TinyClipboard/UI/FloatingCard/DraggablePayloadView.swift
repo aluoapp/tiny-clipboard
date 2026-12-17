@@ -89,6 +89,7 @@ struct DraggablePayloadOverlay: NSViewRepresentable {
     let onResizePreset: (FloatingCardSizePreset) -> Void
     let onUniformAllToThisSize: () -> Void
     let onArrangeAll: () -> Void
+    let onMinimizeAllToOrb: () -> Void
     let onClose: () -> Void
     let onCloseAll: () -> Void
     let language: ResolvedLanguage
@@ -116,6 +117,7 @@ struct DraggablePayloadOverlay: NSViewRepresentable {
         view.onResizePreset = onResizePreset
         view.onUniformAllToThisSize = onUniformAllToThisSize
         view.onArrangeAll = onArrangeAll
+        view.onMinimizeAllToOrb = onMinimizeAllToOrb
         view.onClose = onClose
         view.onCloseAll = onCloseAll
         view.language = language
@@ -124,6 +126,7 @@ struct DraggablePayloadOverlay: NSViewRepresentable {
 
 final class DraggablePayloadNSView: NSView, NSDraggingSource {
     private static let logger = Logger(subsystem: "com.clipo.app", category: "drag")
+    private static var didSweepStagingDir = false
 
     var item: ClipboardItem?
     var imageStore: ImageStore?
@@ -137,6 +140,7 @@ final class DraggablePayloadNSView: NSView, NSDraggingSource {
     var onResizePreset: ((FloatingCardSizePreset) -> Void)?
     var onUniformAllToThisSize: (() -> Void)?
     var onArrangeAll: (() -> Void)?
+    var onMinimizeAllToOrb: (() -> Void)?
     var onClose: (() -> Void)?
     var onCloseAll: (() -> Void)?
     var language: ResolvedLanguage = .en
@@ -273,6 +277,14 @@ final class DraggablePayloadNSView: NSView, NSDraggingSource {
         arrangeItem.target = self
         menu.addItem(arrangeItem)
 
+        let minimizeItem = NSMenuItem(
+            title: L10n.string("float.minimize_orb", language: language),
+            action: #selector(handleMinimizeAll),
+            keyEquivalent: ""
+        )
+        minimizeItem.target = self
+        menu.addItem(minimizeItem)
+
         menu.addItem(.separator())
 
         let closeItem = NSMenuItem(
@@ -298,6 +310,7 @@ final class DraggablePayloadNSView: NSView, NSDraggingSource {
     @objc private func handleSizeLarge() { onResizePreset?(.large) }
     @objc private func handleUniformAll() { onUniformAllToThisSize?() }
     @objc private func handleArrangeAll() { onArrangeAll?() }
+    @objc private func handleMinimizeAll() { onMinimizeAllToOrb?() }
     @objc private func handleContextClose() { onClose?() }
     @objc private func handleContextCloseAll() { onCloseAll?() }
 
@@ -508,23 +521,35 @@ final class DraggablePayloadNSView: NSView, NSDraggingSource {
         let dir = fm.temporaryDirectory.appendingPathComponent("ClipoDrag", isDirectory: true)
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        // Lazily sweep staging clones older than 10 minutes
-        if let existing = try? fm.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.contentModificationDateKey],
-            options: .skipsHiddenFiles
-        ) {
-            let cutoff = Date().addingTimeInterval(-600)
-            for file in existing {
-                if let mtime = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-                   mtime < cutoff {
-                    try? fm.removeItem(at: file)
+        // Sweep old staging clones once per session off the main thread (zero drag-start I/O stall)
+        if !Self.didSweepStagingDir {
+            Self.didSweepStagingDir = true
+            DispatchQueue.global(qos: .utility).async {
+                let bgFM = FileManager.default
+                if let existing = try? bgFM.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.contentModificationDateKey],
+                    options: .skipsHiddenFiles
+                ) {
+                    let cutoff = Date().addingTimeInterval(-600)
+                    for file in existing {
+                        if let mtime = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                           mtime < cutoff {
+                            try? bgFM.removeItem(at: file)
+                        }
+                    }
                 }
             }
         }
 
         let shortID = String(itemID.uuidString.prefix(8))
         let dest = dir.appendingPathComponent("Clipo-Image-\(shortID).png")
+        // Fast reuse: skip APFS copy if already staged with identical size
+        if let srcSize = (try? sourceURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           let dstSize = (try? dest.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           srcSize == dstSize {
+            return dest
+        }
         try? fm.removeItem(at: dest)
         do {
             try fm.copyItem(at: sourceURL, to: dest)

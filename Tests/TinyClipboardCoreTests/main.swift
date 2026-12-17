@@ -476,7 +476,9 @@ runTest("四语言 (EN / 简中 / 繁中 / 日本語) 完整翻译与时间格�
         "settings.tab.floating", "float.palette.morandi.title",
         "float.palette.business.title", "float.palette.campusVivid.title",
         "float.palette.campusPastel.title", "float.menu.uniform_all",
-        "float.menu.arrange_all", "menu.uniform_arrange_floats"
+        "float.menu.arrange_all", "menu.uniform_arrange_floats",
+        "float.minimize_orb", "float.orb.restore_stack",
+        "menu.minimize_floats", "menu.restore_floats"
     ]
     let langs: [ResolvedLanguage] = [.en, .zhHans, .zhHant, .ja]
     for lang in langs {
