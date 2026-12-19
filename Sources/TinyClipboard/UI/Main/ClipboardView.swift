@@ -100,7 +100,7 @@ public struct ClipboardView: View {
                 .animation(.easeOut(duration: 0.14), value: store.toastMessage)
             }
         }
-        .frame(width: PanelController.panelSize.width, height: PanelController.panelSize.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

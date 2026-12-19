@@ -31,9 +31,20 @@ public struct QuickActionItem: Identifiable {
 
 @MainActor
 public final class ClipboardStore: ObservableObject {
+    public static let collapsedPinnedLimit = 3
+
     @Published public private(set) var items: [ClipboardItem] = []
     @Published public private(set) var pinnedItems: [ClipboardItem] = []
+    @Published public private(set) var visiblePinnedItems: [ClipboardItem] = []
+    @Published public private(set) var hiddenPinnedCount: Int = 0
+    @Published public private(set) var visibleItems: [ClipboardItem] = []
     @Published public private(set) var recentItems: [ClipboardItem] = []
+    @Published public var isPinnedExpanded: Bool = false {
+        didSet {
+            guard !isBatchUpdating, oldValue != isPinnedExpanded else { return }
+            recomputeVisibleLists(preserveSelection: true)
+        }
+    }
     @Published public private(set) var selectedItem: ClipboardItem?
     @Published public var searchText: String = "" {
         didSet {
@@ -125,6 +136,7 @@ public final class ClipboardStore: ObservableObject {
         isBatchUpdating = true
         searchText = ""
         selectedFilter = .all
+        isPinnedExpanded = false
         isBatchUpdating = false
         isActionMenuOpen = false
         actionMenuIndex = 0
@@ -190,14 +202,42 @@ public final class ClipboardStore: ObservableObject {
         }
         self.pinnedItems = pinned
         self.recentItems = recent
+        recomputeVisibleLists(preserveSelection: preserveSelection)
+    }
 
-        if preserveSelection, let current = selectedItemID, results.contains(where: { $0.id == current }) {
+    public func togglePinnedExpanded() {
+        isPinnedExpanded.toggle()
+    }
+
+    private func recomputeVisibleLists(preserveSelection: Bool) {
+        let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldCollapse = (selectedFilter == .all)
+            && trimmedQuery.isEmpty
+            && !isPinnedExpanded
+            && (pinnedItems.count > Self.collapsedPinnedLimit)
+
+        if shouldCollapse {
+            let shownPinned = Array(pinnedItems.prefix(Self.collapsedPinnedLimit))
+            self.visiblePinnedItems = shownPinned
+            self.hiddenPinnedCount = pinnedItems.count - Self.collapsedPinnedLimit
+            var merged: [ClipboardItem] = []
+            merged.reserveCapacity(shownPinned.count + recentItems.count)
+            merged.append(contentsOf: shownPinned)
+            merged.append(contentsOf: recentItems)
+            self.visibleItems = merged
+        } else {
+            self.visiblePinnedItems = pinnedItems
+            self.hiddenPinnedCount = 0
+            self.visibleItems = items
+        }
+
+        if preserveSelection, let current = selectedItemID, visibleItems.contains(where: { $0.id == current }) {
             syncSelectedItemAndPrewarmAdjacent()
             prewarmVisibleThumbnails()
             return
         }
         isSyncingSelection = true
-        selectedItemID = results.first?.id
+        selectedItemID = visibleItems.first?.id
         isSyncingSelection = false
         syncSelectedItemAndPrewarmAdjacent()
         prewarmVisibleThumbnails()
@@ -205,24 +245,24 @@ public final class ClipboardStore: ObservableObject {
 
     /// Resolves `selectedItem` in one pass and predictively pre-warms adjacent (`idx ± 1`) preview images.
     private func syncSelectedItemAndPrewarmAdjacent() {
-        guard !items.isEmpty else {
+        guard !visibleItems.isEmpty else {
             selectedItem = nil
             selectedIndexCache = 0
             return
         }
         let idx: Int
-        if let id = selectedItemID, let found = items.firstIndex(where: { $0.id == id }) {
+        if let id = selectedItemID, let found = visibleItems.firstIndex(where: { $0.id == id }) {
             idx = found
         } else {
             idx = 0
         }
         selectedIndexCache = idx
-        let current = items[idx]
+        let current = visibleItems[idx]
         selectedItem = current
 
         // Pre-warm current + immediate neighbors (idx-1, idx+1) for 0ms instant arrow-key image switching!
-        for neighborIdx in [idx, idx + 1, idx - 1] where neighborIdx >= 0 && neighborIdx < items.count {
-            let candidate = items[neighborIdx]
+        for neighborIdx in [idx, idx + 1, idx - 1] where neighborIdx >= 0 && neighborIdx < visibleItems.count {
+            let candidate = visibleItems[neighborIdx]
             if candidate.type == .image {
                 AppIconCache.shared.prewarmPreview(url: imageStore.url(forRelativePath: candidate.imagePath))
             }
@@ -232,7 +272,7 @@ public final class ClipboardStore: ObservableObject {
     private func prewarmVisibleThumbnails() {
         var urls: [URL] = []
         urls.reserveCapacity(24)
-        for item in items.prefix(24) where item.type == .image {
+        for item in visibleItems.prefix(24) where item.type == .image {
             if let url = imageStore.url(forRelativePath: item.thumbPath ?? item.imagePath) {
                 urls.append(url)
             }
@@ -269,16 +309,16 @@ public final class ClipboardStore: ObservableObject {
     }
 
     public func moveSelection(delta: Int) {
-        guard !items.isEmpty else {
+        guard !visibleItems.isEmpty else {
             selectedItemID = nil
             return
         }
-        let nextIndex = max(0, min(items.count - 1, selectedIndexCache + delta))
-        selectedItemID = items[nextIndex].id
+        let nextIndex = max(0, min(visibleItems.count - 1, selectedIndexCache + delta))
+        selectedItemID = visibleItems[nextIndex].id
     }
 
     public func jumpToBoundary(top: Bool) {
-        selectedItemID = top ? items.first?.id : items.last?.id
+        selectedItemID = top ? visibleItems.first?.id : visibleItems.last?.id
     }
 
     public func cycleFilter(reverse: Bool = false) {
@@ -294,8 +334,8 @@ public final class ClipboardStore: ObservableObject {
     }
 
     public func pasteItem(at index: Int) {
-        guard index >= 0, index < items.count else { return }
-        paste(item: items[index], plainText: false, forceCopyOnly: false)
+        guard index >= 0, index < visibleItems.count else { return }
+        paste(item: visibleItems[index], plainText: false, forceCopyOnly: false)
     }
 
     public func paste(item: ClipboardItem, plainText: Bool = false, forceCopyOnly: Bool = false) {
@@ -561,7 +601,7 @@ public final class ClipboardStore: ObservableObject {
     public func deleteItem(_ item: ClipboardItem? = nil) {
         guard let target = item ?? selectedItem else { return }
         isActionMenuOpen = false
-        let currentIndex = items.firstIndex(where: { $0.id == target.id })
+        let currentIndex = visibleItems.firstIndex(where: { $0.id == target.id })
 
         // Snapshot media bytes in memory before deletion so ⌘Z can instantaneously undo even image deletes!
         let imgData = target.imagePath.flatMap { imageStore.url(forRelativePath: $0) }.flatMap { try? Data(contentsOf: $0) }
@@ -577,8 +617,8 @@ public final class ClipboardStore: ObservableObject {
         searchEngine.remove(id: target.id)
         totalItemCount = searchEngine.count
         applyInstantSearch(preserveSelection: false)
-        if let currentIndex, !items.isEmpty {
-            selectedItemID = items[min(currentIndex, items.count - 1)].id
+        if let currentIndex, !visibleItems.isEmpty {
+            selectedItemID = visibleItems[min(currentIndex, visibleItems.count - 1)].id
         }
         showToast(t("toast.deleted_undo"))
 

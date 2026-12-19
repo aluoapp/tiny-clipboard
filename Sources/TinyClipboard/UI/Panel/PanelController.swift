@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 public final class PanelController: NSObject, NSWindowDelegate {
-    public static let panelSize = NSSize(width: 740, height: 470)
+    public static let panelSize = NSSize(width: 780, height: 620)
 
     private let panel: FloatingPanel
     private var globalClickMonitor: Any?
@@ -110,10 +110,12 @@ public final class PanelController: NSObject, NSWindowDelegate {
         }
 
         let visible = screen.visibleFrame
-        let size = Self.panelSize
+        let width = min(Self.panelSize.width, max(620, visible.width - 40))
+        let height = min(Self.panelSize.height, max(440, visible.height - 72))
+        let size = NSSize(width: round(width), height: round(height))
         let x = visible.minX + (visible.width - size.width) / 2
         // Slightly above geometric center, matching Spotlight / Raycast ergonomics
-        let y = visible.minY + (visible.height - size.height) * 0.62
+        let y = visible.minY + (visible.height - size.height) * 0.58
         panel.setFrame(NSRect(x: round(x), y: round(y), width: size.width, height: size.height), display: true)
     }
 

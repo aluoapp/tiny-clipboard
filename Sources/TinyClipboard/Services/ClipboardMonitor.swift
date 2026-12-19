@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 public final class ClipboardMonitor {
     private nonisolated static let maxTextBytes = 2 * 1024 * 1024      // 2 MB safety cap for text
     private nonisolated static let maxImageBytes = 25 * 1024 * 1024    // 25 MB safety cap for PNG
+    private nonisolated static let supportedImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tif", "tiff"
+    ]
 
     private static let fastInterval: TimeInterval = 0.2
     private static let idleInterval: TimeInterval = 0.5
@@ -184,6 +187,39 @@ public final class ClipboardMonitor {
                     ) else { return }
                     item = built
 
+                case .imageFile(let path, let sourceApp, let bundleID):
+                    let url = URL(fileURLWithPath: path)
+                    let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+                    let isDir = vals?.isDirectory ?? false
+                    let fileSize = vals?.fileSize ?? 0
+                    if !isDir,
+                       fileSize > 0,
+                       fileSize <= Self.maxImageBytes,
+                       let pngData = Self.convertImageFileToPNGFast(at: url),
+                       pngData.count <= Self.maxImageBytes,
+                       let built = try Self.buildImageItem(
+                           pngData: pngData,
+                           sourceApp: sourceApp,
+                           bundleID: bundleID,
+                           db: db,
+                           imgStore: imgStore,
+                           newlySavedPaths: &newlySavedPaths
+                       ) {
+                        item = built
+                    } else {
+                        // Graceful fallback to .file if unreadable or too large
+                        let hash = ContentHasher.sha256(string: path, prefix: "file")
+                        item = ClipboardItem(
+                            contentHash: hash,
+                            type: .file,
+                            textContent: path,
+                            fileURLs: [path],
+                            sourceApp: sourceApp,
+                            sourceBundleID: bundleID,
+                            byteSize: fileSize
+                        )
+                    }
+
                 case .text(let string, let sourceApp, let bundleID):
                     let byteCount = string.utf8.count
                     guard byteCount <= Self.maxTextBytes else { return }
@@ -294,8 +330,29 @@ public final class ClipboardMonitor {
         return nil
     }
 
+    /// Hardware-accelerated ImageIO file (JPG/WebP/HEIC/GIF/PNG/TIFF) -> PNG transcoding off the main thread.
+    private nonisolated static func convertImageFileToPNGFast(at url: URL) -> Data? {
+        if url.pathExtension.lowercased() == "png",
+           let raw = try? Data(contentsOf: url),
+           !raw.isEmpty {
+            return raw
+        }
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            let out = NSMutableData()
+            if let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, cgImage, nil)
+                if CGImageDestinationFinalize(dest) {
+                    return out as Data
+                }
+            }
+        }
+        return nil
+    }
+
     private enum PasteboardSnapshot {
         case files(paths: [String], sourceApp: String?, bundleID: String?)
+        case imageFile(path: String, sourceApp: String?, bundleID: String?)
         case pngImage(pngData: Data, sourceApp: String?, bundleID: String?)
         case tiffImage(tiffData: Data, sourceApp: String?, bundleID: String?)
         case text(string: String, sourceApp: String?, bundleID: String?)
@@ -304,11 +361,31 @@ public final class ClipboardMonitor {
 
     /// Ultra-fast (<0.3 ms) main-thread raw byte grab; all heavy transcoding & stat() syscalls run off-main.
     private func captureSnapshot(sourceApp: String?, sourceBundleID: String?) -> PasteboardSnapshot? {
-        if let urls = pasteboard.readObjects(
+        let fileURLs = (pasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
-        ) as? [URL], !urls.isEmpty {
-            return .files(paths: urls.map(\.path), sourceApp: sourceApp, bundleID: sourceBundleID)
+        ) as? [URL]) ?? []
+
+        // Apps like WeChat / QQ / Lark / Telegram / Chrome often write a single sandboxed image file URL
+        // (e.g., com.tencent.xinWeChat/.../*.jpg) when right-click copying an image, sometimes alongside
+        // raw PNG/TIFF data. Treat non-Finder single-image copies as native `.image` items so they render
+        // thumbnails, survive cache cleanup, and paste cleanly into any input field.
+        let isFromFinder = (sourceBundleID == "com.apple.finder")
+        if !isFromFinder && fileURLs.count == 1 {
+            let singleURL = fileURLs[0]
+            if let pngData = pasteboard.data(forType: .png), !pngData.isEmpty {
+                return .pngImage(pngData: pngData, sourceApp: sourceApp, bundleID: sourceBundleID)
+            }
+            if let tiffData = pasteboard.data(forType: .tiff), !tiffData.isEmpty {
+                return .tiffImage(tiffData: tiffData, sourceApp: sourceApp, bundleID: sourceBundleID)
+            }
+            if Self.supportedImageExtensions.contains(singleURL.pathExtension.lowercased()) {
+                return .imageFile(path: singleURL.path, sourceApp: sourceApp, bundleID: sourceBundleID)
+            }
+        }
+
+        if !fileURLs.isEmpty {
+            return .files(paths: fileURLs.map(\.path), sourceApp: sourceApp, bundleID: sourceBundleID)
         }
 
         if let pngData = pasteboard.data(forType: .png), !pngData.isEmpty {

@@ -19,20 +19,33 @@ struct HistoryListView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if store.selectedFilter == .all && !store.pinnedItems.isEmpty {
-                            sectionHeader(store.t("list.pinned"), count: store.pinnedItems.count)
-                            ForEach(Array(store.pinnedItems.enumerated()), id: \.element.id) { idx, item in
+                            let canCollapsePinned = store.pinnedItems.count > ClipboardStore.collapsedPinnedLimit
+                                && store.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+                            pinnedSectionHeader(
+                                count: store.pinnedItems.count,
+                                canToggle: canCollapsePinned,
+                                isExpanded: store.isPinnedExpanded
+                            )
+                            ForEach(Array(store.visiblePinnedItems.enumerated()), id: \.element.id) { idx, item in
                                 row(for: item, globalIndex: idx)
+                            }
+                            if canCollapsePinned {
+                                pinnedToggleRow(
+                                    hiddenCount: store.hiddenPinnedCount,
+                                    isExpanded: store.isPinnedExpanded
+                                )
                             }
                             if !store.recentItems.isEmpty {
                                 sectionHeader(store.t("list.recent"), count: store.recentItems.count)
                                     .padding(.top, 6)
-                                let offset = store.pinnedItems.count
+                                let offset = store.visiblePinnedItems.count
                                 ForEach(Array(store.recentItems.enumerated()), id: \.element.id) { idx, item in
                                     row(for: item, globalIndex: offset + idx)
                                 }
                             }
                         } else {
-                            ForEach(Array(store.items.enumerated()), id: \.element.id) { idx, item in
+                            ForEach(Array(store.visibleItems.enumerated()), id: \.element.id) { idx, item in
                                 row(for: item, globalIndex: idx)
                             }
                         }
@@ -50,6 +63,63 @@ struct HistoryListView: View {
                 }
             }
         }
+    }
+
+    private func pinnedSectionHeader(count: Int, canToggle: Bool, isExpanded: Bool) -> some View {
+        HStack(spacing: 5) {
+            Text(store.t("list.pinned"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            if canToggle {
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer()
+            Text("\(count)")
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if canToggle {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    store.togglePinnedExpanded()
+                }
+            }
+        }
+    }
+
+    private func pinnedToggleRow(hiddenCount: Int, isExpanded: Bool) -> some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                store.togglePinnedExpanded()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(
+                    isExpanded
+                        ? store.t("list.pinned.collapse")
+                        : L10n.format("list.pinned.expand_more", language: store.language, hiddenCount)
+                )
+                .font(.system(size: 11, weight: .medium))
+                Spacer()
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.045))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 2)
     }
 
     private func sectionHeader(_ title: String, count: Int) -> some View {

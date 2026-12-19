@@ -1,7 +1,9 @@
 import AppKit
 import Carbon
 import Foundation
+import ImageIO
 import TinyClipboardCore
+import UniformTypeIdentifiers
 
 public enum PasteOutcome: Sendable {
     case pastedDirectly
@@ -78,12 +80,51 @@ private final class ImagePasteboardDataProvider: NSObject, NSPasteboardItemDataP
     }
 }
 
+/// Lazy pasteboard data provider for single image files copied as `.file` (e.g., from Finder or legacy WeChat entries),
+/// providing `public.png` and `public.tiff` on demand without blocking Finder file paste.
+private final class ImageFilePasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
+    private let fileURL: URL
+
+    init(fileURL: URL) {
+        self.fileURL = fileURL
+        super.init()
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        if type == .png {
+            if fileURL.pathExtension.lowercased() == "png",
+               let raw = try? Data(contentsOf: fileURL) {
+                item.setData(raw, forType: .png)
+                return
+            }
+            if let source = CGImageSourceCreateWithURL(fileURL as CFURL, nil),
+               let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                let out = NSMutableData()
+                if let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dest, cgImage, nil)
+                    if CGImageDestinationFinalize(dest) {
+                        item.setData(out as Data, forType: .png)
+                    }
+                }
+            }
+        } else if type == .tiff,
+                  let image = NSImage(contentsOf: fileURL),
+                  let tiff = image.tiffRepresentation {
+            item.setData(tiff, forType: .tiff)
+        }
+    }
+}
+
 @MainActor
 public final class PasteService {
+    private static let supportedImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tif", "tiff"
+    ]
+
     private let pasteboard: NSPasteboard
     private let imageStore: ImageStore
     private let settings: AppSettings
-    private var activeImageDataProvider: ImagePasteboardDataProvider?
+    private var activeImageDataProvider: (any NSPasteboardItemDataProvider)?
 
     public init(
         pasteboard: NSPasteboard = .general,
@@ -202,6 +243,19 @@ public final class PasteService {
             if plainTextOnly {
                 let joined = item.fileURLs.joined(separator: "\n")
                 success = pasteboard.setString(joined, forType: .string)
+            } else if item.fileURLs.count == 1,
+                      let path = item.fileURLs.first,
+                      FileManager.default.fileExists(atPath: path),
+                      Self.supportedImageExtensions.contains(URL(fileURLWithPath: path).pathExtension.lowercased()) {
+                // Single image file: provide file-url + lazy PNG/TIFF so both Finder and chat/browser/Electron
+                // input fields accept it cleanly!
+                let fileURL = URL(fileURLWithPath: path)
+                let pbItem = NSPasteboardItem()
+                pbItem.setString(fileURL.absoluteString, forType: .fileURL)
+                let provider = ImageFilePasteboardDataProvider(fileURL: fileURL)
+                pbItem.setDataProvider(provider, forTypes: [.png, .tiff])
+                activeImageDataProvider = provider
+                success = pasteboard.writeObjects([pbItem])
             } else {
                 let urls = item.fileURLs.map { NSURL(fileURLWithPath: $0) }
                 if !urls.isEmpty {
