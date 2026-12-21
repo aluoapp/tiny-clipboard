@@ -164,13 +164,17 @@ enum DemoScreenshotRenderer {
             // 3. Preferences Window (Dark Mode)
             store.isActionMenuOpen = false
             let vm = SettingsViewModel()
+            let demoServer = LanSyncServer(settings: settings)
             let settingsView = SettingsView(
                 store: store,
                 settings: settings,
+                lanSyncServer: demoServer,
                 viewModel: vm,
                 onHotkeyChanged: { _ in true },
                 onHotkeyRecordingChanged: { _ in },
-                onLaunchAtLoginChanged: { _ in }
+                onLaunchAtLoginChanged: { _ in },
+                onUniformAllFloats: {},
+                onArrangeAllFloats: {}
             ).environment(\.colorScheme, .dark)
 
             renderFramedWindow(

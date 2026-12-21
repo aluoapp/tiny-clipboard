@@ -490,6 +490,28 @@ public enum HTTPWireCodec {
         return data
     }
 
+    public static func buildBinaryHeaders(
+        statusCode: Int,
+        reasonPhrase: String,
+        contentType: String,
+        filename: String?,
+        contentLength: Int64
+    ) -> Data {
+        var header = "HTTP/1.1 \(statusCode) \(reasonPhrase)\r\n"
+        header += "Content-Type: \(contentType)\r\n"
+        header += "Content-Length: \(contentLength)\r\n"
+        if let filename, !filename.isEmpty {
+            var allowed = CharacterSet.alphanumerics
+            allowed.insert(charactersIn: ".-_")
+            let encoded = filename.addingPercentEncoding(withAllowedCharacters: allowed) ?? "file.bin"
+            header += "Content-Disposition: attachment; filename*=UTF-8''\(encoded)\r\n"
+        }
+        header += "Connection: close\r\n"
+        header += "Cache-Control: no-store\r\n"
+        header += "\r\n"
+        return Data(header.utf8)
+    }
+
     public static func buildBinaryResponse(
         statusCode: Int,
         reasonPhrase: String,
@@ -497,17 +519,13 @@ public enum HTTPWireCodec {
         filename: String?,
         body: Data
     ) -> Data {
-        var header = "HTTP/1.1 \(statusCode) \(reasonPhrase)\r\n"
-        header += "Content-Type: \(contentType)\r\n"
-        header += "Content-Length: \(body.count)\r\n"
-        if let filename, !filename.isEmpty {
-            let encoded = filename.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? filename
-            header += "Content-Disposition: attachment; filename*=UTF-8''\(encoded)\r\n"
-        }
-        header += "Connection: close\r\n"
-        header += "Cache-Control: no-store\r\n"
-        header += "\r\n"
-        var data = Data(header.utf8)
+        var data = buildBinaryHeaders(
+            statusCode: statusCode,
+            reasonPhrase: reasonPhrase,
+            contentType: contentType,
+            filename: filename,
+            contentLength: Int64(body.count)
+        )
         data.append(body)
         return data
     }

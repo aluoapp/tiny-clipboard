@@ -12,12 +12,18 @@ public struct ConnectedRemoteDevice: Identifiable, Equatable, Sendable {
     public let connectedAt: Date
 }
 
+public enum LanSyncBlobPayload: Sendable {
+    case file(url: URL, contentType: String, filename: String, fileSize: Int64)
+    case data(data: Data, contentType: String, filename: String)
+}
+
 @MainActor
 public final class LanSyncServer: ObservableObject {
     public nonisolated static let maxFileUploadBytes = 100 * 1024 * 1024
     public nonisolated static let maxImageUploadBytes = 25 * 1024 * 1024
     public nonisolated static let maxTextUploadBytes = 2 * 1024 * 1024
     public nonisolated static let bonjourServiceType = "_clipo-sync._tcp"
+    private nonisolated static let streamChunkBytes = 256 * 1024
 
     @Published public private(set) var isRunning: Bool = false
     @Published public private(set) var activePort: Int = 52780
@@ -33,8 +39,8 @@ public final class LanSyncServer: ObservableObject {
     public var onFileReceived: ((Data, String?, String, RemoteRequestedAction?) async -> LanSyncResultResponse)?
     public var onInboxRequest: (() -> LanSyncInboxResponse)?
     public var onHistoryRequest: ((Int) async -> LanSyncHistoryResponse)?
-    public var onTransferBlobRequest: ((String) async -> (data: Data, contentType: String, filename: String)?)?
-    public var onHistoryItemBlobRequest: ((String) async -> (data: Data, contentType: String, filename: String)?)?
+    public var onTransferBlobRequest: ((String) async -> LanSyncBlobPayload?)?
+    public var onHistoryItemBlobRequest: ((String) async -> LanSyncBlobPayload?)?
 
     private let settings: AppSettings
     private let queue = DispatchQueue(label: "com.clipo.lansync.server", qos: .userInitiated)
@@ -495,12 +501,7 @@ public final class LanSyncServer: ObservableObject {
                 let endIdx = request.path.index(request.path.endIndex, offsetBy: -"/blob".count)
                 let transferId = String(request.path[startIdx..<endIdx])
                 if let blob = await onTransferBlobRequest?(transferId) {
-                    sendBinaryAndClose(
-                        connection: ctx.connection,
-                        contentType: blob.contentType,
-                        filename: blob.filename,
-                        body: blob.data
-                    )
+                    sendBlobAndClose(connection: ctx.connection, payload: blob)
                     return
                 }
             } else if request.method == "GET",
@@ -510,12 +511,7 @@ public final class LanSyncServer: ObservableObject {
                 let endIdx = request.path.index(request.path.endIndex, offsetBy: -"/blob".count)
                 let itemId = String(request.path[startIdx..<endIdx])
                 if let blob = await onHistoryItemBlobRequest?(itemId) {
-                    sendBinaryAndClose(
-                        connection: ctx.connection,
-                        contentType: blob.contentType,
-                        filename: blob.filename,
-                        body: blob.data
-                    )
+                    sendBlobAndClose(connection: ctx.connection, payload: blob)
                     return
                 }
             }
@@ -587,22 +583,82 @@ public final class LanSyncServer: ObservableObject {
         })
     }
 
-    private nonisolated func sendBinaryAndClose(
+    private nonisolated func sendBlobAndClose(
         connection: NWConnection,
-        contentType: String,
-        filename: String?,
-        body: Data
+        payload: LanSyncBlobPayload
     ) {
-        let rawResponse = HTTPWireCodec.buildBinaryResponse(
-            statusCode: 200,
-            reasonPhrase: "OK",
-            contentType: contentType,
-            filename: filename,
-            body: body
-        )
-        connection.send(content: rawResponse, completion: .contentProcessed { _ in
-            connection.cancel()
-        })
+        switch payload {
+        case .data(let body, let contentType, let filename):
+            let rawResponse = HTTPWireCodec.buildBinaryResponse(
+                statusCode: 200,
+                reasonPhrase: "OK",
+                contentType: contentType,
+                filename: filename,
+                body: body
+            )
+            connection.send(content: rawResponse, completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+
+        case .file(let url, let contentType, let filename, let fileSize):
+            guard let handle = try? FileHandle(forReadingFrom: url) else {
+                sendJSONAndClose(
+                    connection: connection,
+                    statusCode: 404,
+                    reason: "Not Found",
+                    payload: LanSyncResultResponse(ok: false, outcome: "error", message: "File unreadable")
+                )
+                return
+            }
+            let headers = HTTPWireCodec.buildBinaryHeaders(
+                statusCode: 200,
+                reasonPhrase: "OK",
+                contentType: contentType,
+                filename: filename,
+                contentLength: fileSize
+            )
+            connection.send(content: headers, completion: .contentProcessed { [weak self] error in
+                guard let self, error == nil else {
+                    try? handle.close()
+                    connection.cancel()
+                    return
+                }
+                self.streamNextFileChunk(handle: handle, connection: connection)
+            })
+        }
+    }
+
+    private nonisolated func streamNextFileChunk(handle: FileHandle, connection: NWConnection) {
+        queue.async { [weak self] in
+            guard let self else {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            let chunk: Data
+            do {
+                chunk = try handle.read(upToCount: Self.streamChunkBytes) ?? Data()
+            } catch {
+                try? handle.close()
+                connection.cancel()
+                return
+            }
+            if chunk.isEmpty {
+                try? handle.close()
+                connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                    connection.cancel()
+                })
+                return
+            }
+            connection.send(content: chunk, completion: .contentProcessed { [weak self] error in
+                guard let self, error == nil else {
+                    try? handle.close()
+                    connection.cancel()
+                    return
+                }
+                self.streamNextFileChunk(handle: handle, connection: connection)
+            })
+        }
     }
 
     private nonisolated static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {

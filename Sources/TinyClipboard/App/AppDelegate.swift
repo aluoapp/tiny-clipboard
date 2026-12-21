@@ -443,7 +443,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func sendCurrentClipboardToPhoneAction() {
-        if let latest = store.items.first {
+        // 1. If the live macOS pasteboard currently holds Finder-copied file URLs, push them directly!
+        let pbFiles = (NSPasteboard.general.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL])?.filter { $0.isFileURL } ?? []
+        if !pbFiles.isEmpty {
+            for url in pbFiles {
+                remoteIngestCoordinator.pushFileURLToPhone(url, showHUD: true)
+            }
+            return
+        }
+        // 2. Otherwise pick the genuinely most-recent clipboard item (not a pinned older item!)
+        if let latest = store.items.max(by: { $0.lastUsedAt < $1.lastUsedAt }) {
             remoteIngestCoordinator.pushClipboardItemToPhone(latest, autoCopy: true, showHUD: true)
             return
         }

@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 public final class RemoteIngestCoordinator {
     private nonisolated static let remoteSourceBundleID = "com.clipo.remote"
     private static let maxOutboundInboxItems = 30
-    private nonisolated static let maxOutboundBlobBytes = 100 * 1024 * 1024
+    private nonisolated static let maxOutboundBlobBytes: Int64 = 2 * 1024 * 1024 * 1024 // 2 GB streamed from disk
 
     private struct OutboundRecord {
         let item: LanSyncOutboundItem
@@ -155,7 +155,18 @@ public final class RemoteIngestCoordinator {
         if !settings.lanSyncEnabled {
             settings.lanSyncEnabled = true
         }
+        if item.type == .file && item.fileURLs.count > 1 {
+            var anyQueued = false
+            for path in item.fileURLs {
+                let res = pushFileURLToPhone(URL(fileURLWithPath: path), showHUD: showHUD)
+                if res.queued { anyQueued = true }
+            }
+            return (server.connectedDevices.count, anyQueued)
+        }
         guard let record = makeOutboundRecord(from: item, autoCopy: autoCopy) else {
+            if showHUD && settings.lanSyncShowHUD && item.type == .file {
+                hudController.show(message: "无法发送该文件（可能为文件夹、已移除或超过 2GB）", symbolName: "exclamationmark.triangle")
+            }
             return (0, false)
         }
         enqueueAndBroadcast(record: record, showHUD: showHUD)
@@ -168,8 +179,24 @@ public final class RemoteIngestCoordinator {
             settings.lanSyncEnabled = true
         }
         let filename = fileURL.lastPathComponent
-        let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard fileSize > 0, fileSize <= Self.maxOutboundBlobBytes else {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            if showHUD && settings.lanSyncShowHUD {
+                hudController.show(message: "暂不支持直接发送文件夹：\(filename)", symbolName: "exclamationmark.triangle")
+            }
+            return (0, false)
+        }
+        let fileSize = Self.fileByteSize(at: fileURL)
+        guard fileSize > 0 else {
+            if showHUD && settings.lanSyncShowHUD {
+                hudController.show(message: "文件为空或无法读取：\(filename)", symbolName: "exclamationmark.triangle")
+            }
+            return (0, false)
+        }
+        guard fileSize <= Self.maxOutboundBlobBytes else {
+            if showHUD && settings.lanSyncShowHUD {
+                hudController.show(message: "单个文件超过 2GB 上限：\(filename)", symbolName: "exclamationmark.triangle")
+            }
             return (0, false)
         }
 
@@ -183,7 +210,7 @@ public final class RemoteIngestCoordinator {
             preview: filename,
             filename: filename,
             mimeType: mime,
-            byteSize: fileSize,
+            byteSize: Int(clamping: fileSize),
             downloadPath: "/v1/transfers/\(transferId)/blob",
             sourceApp: server.hostDisplayName,
             createdAtMs: Int64(Date().timeIntervalSince1970 * 1000),
@@ -265,7 +292,7 @@ public final class RemoteIngestCoordinator {
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
                 return nil
             }
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? item.byteSize
+            let size = Self.fileByteSize(at: url)
             guard size > 0, size <= Self.maxOutboundBlobBytes else { return nil }
             let filename = url.lastPathComponent
             let outbound = LanSyncOutboundItem(
@@ -275,7 +302,7 @@ public final class RemoteIngestCoordinator {
                 preview: filename,
                 filename: filename,
                 mimeType: Self.mimeType(for: url),
-                byteSize: size,
+                byteSize: Int(clamping: size),
                 downloadPath: "/v1/transfers/\(transferId)/blob",
                 sourceApp: item.sourceApp ?? server.hostDisplayName,
                 createdAtMs: nowMs,
@@ -353,6 +380,8 @@ public final class RemoteIngestCoordinator {
                         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
                             continue
                         }
+                        let liveSize = Self.fileByteSize(at: url)
+                        guard liveSize > 0, liveSize <= Self.maxOutboundBlobBytes else { continue }
                         out.append(LanSyncOutboundItem(
                             id: idStr,
                             kind: .file,
@@ -360,7 +389,7 @@ public final class RemoteIngestCoordinator {
                             preview: url.lastPathComponent,
                             filename: url.lastPathComponent,
                             mimeType: Self.mimeType(for: url),
-                            byteSize: item.byteSize,
+                            byteSize: Int(clamping: liveSize),
                             downloadPath: "/v1/items/\(idStr)/blob",
                             sourceApp: item.sourceApp ?? hostName,
                             createdAtMs: tsMs,
@@ -374,7 +403,7 @@ public final class RemoteIngestCoordinator {
         return LanSyncHistoryResponse(enabled: true, items: mapped)
     }
 
-    private func handleTransferBlobRequest(transferId: String) async -> (data: Data, contentType: String, filename: String)? {
+    private func handleTransferBlobRequest(transferId: String) async -> LanSyncBlobPayload? {
         guard let record = outboundRecords.first(where: { $0.item.id.caseInsensitiveCompare(transferId) == .orderedSame }),
               let fileURL = record.localFileURL else {
             return nil
@@ -383,17 +412,23 @@ public final class RemoteIngestCoordinator {
         let filename = record.item.filename ?? fileURL.lastPathComponent
         return await withCheckedContinuation { continuation in
             ioQueue.async {
-                guard let data = try? Data(contentsOf: fileURL),
-                      data.count <= Self.maxOutboundBlobBytes else {
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: fileURL.path, isDirectory: &isDir),
+                      !isDir.boolValue else {
                     continuation.resume(returning: nil)
                     return
                 }
-                continuation.resume(returning: (data, mime, filename))
+                let size = Self.fileByteSize(at: fileURL)
+                guard size > 0, size <= Self.maxOutboundBlobBytes else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                continuation.resume(returning: .file(url: fileURL, contentType: mime, filename: filename, fileSize: size))
             }
         }
     }
 
-    private func handleHistoryItemBlobRequest(itemId: String) async -> (data: Data, contentType: String, filename: String)? {
+    private func handleHistoryItemBlobRequest(itemId: String) async -> LanSyncBlobPayload? {
         guard settings.lanSyncAllowPhoneBrowseHistory else { return nil }
         let db = self.database
         let imgStore = self.imageStore
@@ -408,13 +443,17 @@ public final class RemoteIngestCoordinator {
                 switch matched.type {
                 case .image:
                     guard let url = imgStore.url(forRelativePath: matched.imagePath),
-                          let data = try? Data(contentsOf: url),
-                          data.count <= Self.maxOutboundBlobBytes else {
+                          FileManager.default.fileExists(atPath: url.path) else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let size = Self.fileByteSize(at: url)
+                    guard size > 0, size <= Self.maxOutboundBlobBytes else {
                         continuation.resume(returning: nil)
                         return
                     }
                     let fname = "clipo_\(matched.id.uuidString.prefix(8)).png"
-                    continuation.resume(returning: (data, "image/png", fname))
+                    continuation.resume(returning: .file(url: url, contentType: "image/png", filename: fname, fileSize: size))
 
                 case .file:
                     guard let firstPath = matched.fileURLs.first else {
@@ -424,13 +463,16 @@ public final class RemoteIngestCoordinator {
                     let url = URL(fileURLWithPath: firstPath)
                     var isDir: ObjCBool = false
                     guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
-                          !isDir.boolValue,
-                          let data = try? Data(contentsOf: url),
-                          data.count <= Self.maxOutboundBlobBytes else {
+                          !isDir.boolValue else {
                         continuation.resume(returning: nil)
                         return
                     }
-                    continuation.resume(returning: (data, Self.mimeType(for: url), url.lastPathComponent))
+                    let size = Self.fileByteSize(at: url)
+                    guard size > 0, size <= Self.maxOutboundBlobBytes else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    continuation.resume(returning: .file(url: url, contentType: Self.mimeType(for: url), filename: url.lastPathComponent, fileSize: size))
 
                 case .text, .link:
                     continuation.resume(returning: nil)
@@ -439,8 +481,28 @@ public final class RemoteIngestCoordinator {
         }
     }
 
+    private nonisolated static func fileByteSize(at url: URL) -> Int64 {
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let num = attrs[.size] as? NSNumber {
+            return num.int64Value
+        }
+        return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+    }
+
     private nonisolated static func mimeType(for url: URL) -> String {
         let ext = url.pathExtension.lowercased()
+        switch ext {
+        case "flac": return "audio/flac"
+        case "mp3": return "audio/mpeg"
+        case "m4a": return "audio/mp4"
+        case "wav": return "audio/wav"
+        case "aac": return "audio/aac"
+        case "ogg": return "audio/ogg"
+        case "mp4": return "video/mp4"
+        case "mov": return "video/quicktime"
+        case "mkv": return "video/x-matroska"
+        default: break
+        }
         if !ext.isEmpty, let utType = UTType(filenameExtension: ext), let mime = utType.preferredMIMEType {
             return mime
         }
