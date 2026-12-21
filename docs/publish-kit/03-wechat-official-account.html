@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mac mini 没有麦克风？我用纯血鸿蒙做了一套纯局域网双向互传</title>
+</head>
+<body style="margin:0;padding:24px 16px;background:#ffffff;">
+<section style="max-width:680px;margin:0 auto;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',sans-serif;font-size:15px;line-height:1.85;color:#2c3e50;letter-spacing:0.4px;word-break:break-word;">
+
+  <!-- 开篇导语卡片 -->
+  <section style="margin:0 0 24px 0;padding:16px 18px;background:#f4f8ff;border-left:4px solid #2563eb;border-radius:8px;">
+    <p style="margin:0;font-size:14px;line-height:1.8;color:#334155;">
+      <strong style="color:#1e40af;">写在前面：</strong>Mac mini 没内置麦克风、华为纯血鸿蒙与 macOS 跨生态传图传文字总要绕弯？不走云端服务器、不装驱动、切后台零耗电——这篇文章记录一次用纯局域网打通 Mac 剪贴板底座与纯血鸿蒙双向互联的完整折腾过程。
+    </p>
+  </section>
+
+  <p style="margin:0 0 16px 0;">用 Mac mini 当主力桌机的朋友，大概都经历过同一个微妙的卡顿瞬间：</p>
+
+  <p style="margin:0 0 16px 0;">性能很顶、静音省电，桌面干干净净——直到你想对着电脑直接语音输入一段长文本、或者跟 AI 助手口述一个复杂需求时，才突然反应过来：<strong style="color:#0f172a;">Mac mini 机身本身是没有内置麦克风的。</strong></p>
+
+  <p style="margin:0 0 16px 0;">插一个外置桌面麦吧，桌面多根线不说，平时也只占着地方；用手机语音说完再发到聊天软件「文件传输助手」里复制粘贴吧，每次都要掏手机、点发送、切电脑窗口、右键复制、切回目标输入框、再粘贴……一个本该 3 秒钟解决的动作，生生被拆成了七八步。</p>
+
+  <p style="margin:0 0 16px 0;">更巧的是，我的主力手机换成了<strong style="color:#2563eb;">纯血鸿蒙（HarmonyOS NEXT）</strong>。华为手机配 Mac mini，日常跨生态传段文字、几张原图、一个 PDF 文档，也同样只能绕道第三方软件，不仅画质会被悄悄压缩，而且剪贴板里那些账号备注、工作草稿、聊天片段全都要先上传到别人的云服务器绕一圈，心里总觉得不踏实。</p>
+
+  <p style="margin:0 0 24px 0;">既然我自己原本就在维护一款纯原生 macOS 剪贴板工具（Clipo），索性一不做二不休：<strong style="color:#0f172a;">在 Mac 端底座上加一个可随时开关的「纯局域网互传服务」，再专门写一个纯血鸿蒙原生伴侣端，把两台设备彻底打通。</strong></p>
+
+  <!-- Section 1 -->
+  <h2 style="margin:30px 0 16px 0;padding:8px 14px;font-size:17px;font-weight:700;color:#0f172a;background:#eff6ff;border-left:4px solid #2563eb;border-radius:4px;line-height:1.45;">
+    一、先把地基打牢：一个顺手、克制的 Mac 剪贴板底座
+  </h2>
+
+  <p style="margin:0 0 14px 0;">在开始做手机互联之前，我不想再往菜单栏里多塞一个「只负责接收手机消息」的孤立小工具。最理想的形态，是手机传过来的每一段文字、每一张原图、每一个文件，都自然汇入电脑原本的<strong style="color:#0f172a;">剪贴板历史工作流</strong>。</p>
+
+  <p style="margin:0 0 12px 0;">Mac 端的 Clipo 底座本身是纯 Swift 零第三方依赖编写的，启动极轻：</p>
+
+  <section style="margin:12px 0 20px 0;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
+    <p style="margin:0 0 10px 0;font-size:14.5px;line-height:1.75;"><strong style="color:#2563eb;">• 几乎无感的检索速度：</strong>内置内存模糊匹配与中文拼音首字母检索，在 1000 条历史记录下搜索延迟低至 <span style="padding:1px 6px;background:#e0f2fe;color:#0369a1;border-radius:4px;font-family:Menlo,Monaco,monospace;font-size:13px;">0.005 ms</span>，按快捷键呼出，敲两个拼音首字母就能把半小时前复制的代码片段、色值、JSON 或原图找出来。</p>
+    <p style="margin:0 0 10px 0;font-size:14.5px;line-height:1.75;"><strong style="color:#2563eb;">• 开箱即用的快捷动作：</strong>支持一键格式化 JSON、纯文本粘贴、大小写转换、去换行、置顶，也支持把某张截图或参考文本拆成独立浮窗钉在桌面上对照。</p>
+    <p style="margin:0;font-size:14.5px;line-height:1.75;"><strong style="color:#2563eb;">• 可控的互联开关：</strong>局域网互联在设置里是一个独立开关。需要的时候打开，生成一张本地配对二维码；不需要的时候一键关闭，端口立刻释放，回归纯粹的单机剪贴板。</p>
+  </section>
+
+  <!-- IMAGE_SLOT_1: fig_02_clipo_mac_showcase.png -->
+  <p style="margin:18px 0 8px 0;text-align:center;"><img src="https://mmbiz.qpic.cn/mmbiz_png/3OakhjY0T9gMAvnwm4OzQ5ccQAelZkv3zxL2SgdzUn6mX1m3t6qofgPEjOewJ63ia9zGq13h6JmVjslWnnyicsgiao2P0wME2QPJL3gBo9tXRw/0?wx_fmt=png&amp;from=appmsg" alt="macOS 剪贴板底座浅色与暗色实拍" style="display:block;max-width:100%;height:auto;border-radius:10px;margin:0 auto;" /></p>
+  <p style="margin:0 0 24px 0;text-align:center;font-size:12.5px;color:#64748b;">▲ macOS 剪贴板底座：零依赖原生、浅/暗双模式与快捷动作</p>
+
+  <!-- Section 2 -->
+  <h2 style="margin:30px 0 16px 0;padding:8px 14px;font-size:17px;font-weight:700;color:#0f172a;background:#eff6ff;border-left:4px solid #2563eb;border-radius:4px;line-height:1.45;">
+    二、手机变身无线麦克风：按住说话，松手直接上屏
+  </h2>
+
+  <p style="margin:0 0 14px 0;">打通「手机 → Mac」之后，第一个被彻底治好的，就是 Mac mini 没麦克风的痛点。在纯血鸿蒙端，我同时保留了两条最顺手的语音输入路径：</p>
+
+  <section style="margin:12px 0 18px 0;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
+    <p style="margin:0 0 10px 0;font-size:14.5px;line-height:1.75;"><strong style="color:#059669;">1. 系统输入法语音听写：</strong>直接点击输入框，用最习惯的鸿蒙系统键盘语音听写，说完一键「发送上屏」或「发并回车」。</p>
+    <p style="margin:0;font-size:14.5px;line-height:1.75;"><strong style="color:#059669;">2. 内置「按住说话」无线麦：</strong>直接调用鸿蒙原生端侧语音识别能力（CoreSpeechKit 离线模型），<strong style="color:#0f172a;">音频只在手机内存里实时流式识别，不写磁盘、不上传云端</strong>。按住按钮说完松手，文字瞬间通过局域网传给 Mac，自动粘贴到电脑当前的光标位置。</p>
+  </section>
+
+  <p style="margin:0 0 16px 0;">写文档或者给 AI 发指令时，如果顺手打开「语音直发后自动回车」，整个体验就像给 Mac mini 配了一支隐形的无线对讲麦克风——拿起手机说一句话，松手，电脑屏幕直接上字并提交。</p>
+
+  <p style="margin:0 0 12px 0;">除了文字与语音，日常最高频的<strong style="color:#0f172a;">原图和任意文件</strong>也一起接通了：</p>
+
+  <p style="margin:0 0 10px 0;padding-left:12px;border-left:3px solid #cbd5e1;">在手机上通过系统选择器一次勾多张原图或文档，局域网毫秒级直传到 Mac 指定的保存目录（默认 <span style="padding:1px 6px;background:#f1f5f9;color:#334155;border-radius:4px;font-family:Menlo,Monaco,monospace;font-size:13px;">~/Downloads/Clipo</span>，遇到同名文件自动编号防覆盖）；</p>
+  <p style="margin:0 0 10px 0;padding-left:12px;border-left:3px solid #cbd5e1;">图片会自动修正拍摄旋转方向，原画质无损落盘的同时写入电脑剪贴板，想贴进文档只需按一下 <span style="padding:1px 6px;background:#f1f5f9;color:#334155;border-radius:4px;font-family:Menlo,Monaco,monospace;font-size:13px;">Cmd+V</span>；</p>
+  <p style="margin:0 0 18px 0;padding-left:12px;border-left:3px solid #cbd5e1;">手机上刚复制了一段验证码或链接，点一下页面上的「粘贴」按钮，就能免弹窗直接甩给电脑。</p>
+
+  <!-- IMAGE_SLOT_2: fig_03_phone_to_mac_real.png -->
+  <p style="margin:18px 0 8px 0;text-align:center;"><img src="https://mmbiz.qpic.cn/sz_mmbiz_png/3OakhjY0T9jpV3oeOiaC7g8bDuTWr6dDgKCvibB7pbnvmrnVrXasJgicS6IM4kvuoicv0uorNwByBUQdbSRKu4RBP01OPLtsroUJ0n8J3wAjric0/0?wx_fmt=png&amp;from=appmsg" alt="纯血鸿蒙真机实拍 发往Mac" style="display:block;max-width:100%;height:auto;border-radius:10px;margin:0 auto;" /></p>
+  <p style="margin:0 0 24px 0;text-align:center;font-size:12.5px;color:#64748b;">▲ 纯血鸿蒙真机实拍：无线语音上屏、原图与文件直传 Mac</p>
+
+  <!-- Section 3 -->
+  <h2 style="margin:30px 0 16px 0;padding:8px 14px;font-size:17px;font-weight:700;color:#0f172a;background:#eff6ff;border-left:4px solid #2563eb;border-radius:4px;line-height:1.45;">
+    三、从单向到双向：Mac 上的内容也能一秒回到手机
+  </h2>
+
+  <p style="margin:0 0 14px 0;">用了两天单向传输之后，新的需求立刻冒了出来：电脑上刚整理好一段长文案、或者刚截好一张高清图，想立刻发到手机上发朋友圈、回微信、或者带出门看，能不能反过来推？</p>
+
+  <p style="margin:0 0 14px 0;">于是我把链路升级成了<strong style="color:#0f172a;">真正的双向同步</strong>，而且尽量贴合两个平台的原生习惯：</p>
+
+  <section style="margin:12px 0 20px 0;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
+    <p style="margin:0 0 10px 0;font-size:14.5px;line-height:1.75;"><strong style="color:#7c3aed;">• Mac 端主动推送：</strong>在剪贴板历史里选中任意文本、图片或文件，右键点「发送到已连接手机」（或按快捷键），也可以直接选择本地文件推给手机。</p>
+    <p style="margin:0 0 10px 0;font-size:14.5px;line-height:1.75;"><strong style="color:#7c3aed;">• 手机端实时接收：</strong>只要鸿蒙端在前台，Mac 推送过来的内容会通过 WebSocket 瞬间弹出；还可以勾选「收到 Mac 文本自动写入手机剪贴板」，连点击复制都省了。</p>
+    <p style="margin:0;font-size:14.5px;line-height:1.75;"><strong style="color:#7c3aed;">• 原生体验闭环：</strong>支持随时翻看 Mac 剪贴板（需 Mac 端主动开启授权）、文字一键复制、图片一键无损存进系统相册、文件另存目录，或者直接调用鸿蒙原生全屏预览器高清查看。</p>
+  </section>
+
+  <!-- IMAGE_SLOT_3: fig_04_mac_to_phone_real.png -->
+  <p style="margin:18px 0 8px 0;text-align:center;"><img src="https://mmbiz.qpic.cn/mmbiz_png/3OakhjY0T9iaIwXxnlesoC4BUUsicMcjy4kvJeuGA6A1NiaSRjVnvicFgbicJ5ialOA6MTlo6ibkudTbkrjOCcsJp4icfFI0TLroTMx9559iak3VBHAQ/0?wx_fmt=png&amp;from=appmsg" alt="纯血鸿蒙真机实拍 来自Mac" style="display:block;max-width:100%;height:auto;border-radius:10px;margin:0 auto;" /></p>
+  <p style="margin:0 0 24px 0;text-align:center;font-size:12.5px;color:#64748b;">▲ 反向同步实拍：一键复制文本、SaveButton 零权限存图库、PreviewKit 原生预览</p>
+
+  <!-- Section 4 -->
+  <h2 style="margin:30px 0 16px 0;padding:8px 14px;font-size:17px;font-weight:700;color:#0f172a;background:#ecfdf5;border-left:4px solid #059669;border-radius:4px;line-height:1.45;">
+    四、为什么不用云端？聊聊最在意的「隐私」与「耗电」
+  </h2>
+
+  <p style="margin:0 0 14px 0;">很多朋友看到「跨设备实时同步」，第一反应都会问两个最现实的问题：<strong style="color:#0f172a;">安不安全？耗不耗电？</strong>这也是我在架构设计时定下的两条死规矩。</p>
+
+  <h3 style="margin:20px 0 10px 0;font-size:15.5px;font-weight:700;color:#059669;">1. 隐私红线：纯局域网 + 最小化权限</h3>
+
+  <p style="margin:0 0 12px 0;"><strong style="color:#0f172a;">零云端服务器：</strong>所有数据只在同一个局域网 Wi-Fi 内点对点直连，哪怕把路由器外网拔掉依然能正常互传，不存在第三方中转和云端留存。</p>
+
+  <p style="margin:0 0 12px 0;"><strong style="color:#0f172a;">扫码配对鉴权 + 密码管理器回避：</strong>在 Mac 上点开配对二维码，手机扫一下交换 32 位随机密钥，之后每次请求都必须校验密钥；Mac 端针对密码管理器做了隐私回避，不会误记录敏感密码，也不会往密码输入框里自动粘贴。</p>
+
+  <p style="margin:0 0 16px 0;"><strong style="color:#0f172a;">鸿蒙端极简权限：</strong>充分利用了 HarmonyOS NEXT 提供的系统安全控件——扫码用 ScanKit（免相机权限）、选图选文件用系统 Picker（免相册和存储权限）、读手机剪贴板用 PasteButton（免剪贴板权限）、存原图到相册用 SaveButton（免图库写入权限）。<strong style="color:#059669;">整个鸿蒙 App 只需要按需申请「麦克风」这一项动态权限。</strong></p>
+
+  <h3 style="margin:20px 0 10px 0;font-size:15.5px;font-weight:700;color:#059669;">2. 耗电控制：单服务端架构，手机切后台即断连</h3>
+
+  <p style="margin:0 0 14px 0;">如果让手机端也起一个本地服务常驻后台等电脑来连，不仅容易被系统杀后台，还会白白耗电。所以整套方案采用了<strong style="color:#0f172a;">「Mac 单服务端 + 手机纯客户端」</strong>的设计：</p>
+
+  <p style="margin:0 0 14px 0;">服务端只运行在常插电源的 Mac mini 上；手机端不申请任何后台长时保活任务。只要你锁屏或切去刷别的 App，鸿蒙生命周期回调会<strong style="color:#0f172a;">立刻断开 WebSocket 连接并停止局域网扫描</strong>，后台功耗归零。下一次切回 App，客户端几百毫秒内自动重连，并顺手把锁屏期间 Mac 推送的消息从电脑缓存队列里补拉回来，做到<strong style="color:#2563eb;">既不丢消息，也不掉电</strong>。</p>
+
+  <!-- IMAGE_SLOT_4: fig_01_architecture.png -->
+  <p style="margin:18px 0 8px 0;text-align:center;"><img src="https://mmbiz.qpic.cn/mmbiz_png/3OakhjY0T9gSXdbUlSKaEAvEgVksMian40uhyrGBa4HbHq2j8WvtVFejNH0ZRApOvaEJzxZU9UTO0fgYMz4w2S51BsGY3E1zCSibhib8HsLW8c/0?wx_fmt=png&amp;from=appmsg" alt="纯局域网零云端双向互联架构图" style="display:block;max-width:100%;height:auto;border-radius:10px;margin:0 auto;" /></p>
+  <p style="margin:0 0 24px 0;text-align:center;font-size:12.5px;color:#64748b;">▲ 纯局域网零云端双向互联整体架构（Mac 单服务端模式）</p>
+
+  <!-- Closing -->
+  <h2 style="margin:30px 0 16px 0;padding:8px 14px;font-size:17px;font-weight:700;color:#0f172a;background:#eff6ff;border-left:4px solid #2563eb;border-radius:4px;line-height:1.45;">
+    写在最后
+  </h2>
+
+  <p style="margin:0 0 16px 0;">折腾完这套东西，最大的感受并不是「我又多装了一个软件」，而是桌面上那些细碎的摩擦感消失了：Mac mini 终于有了随拿随用的无线语音输入，纯血鸿蒙和 macOS 之间不再需要借道聊天工具互相中转，原图不压画质、隐私不出家门、手机也不掉电。</p>
+
+  <p style="margin:0 0 20px 0;">而且因为底层用的是完全开放标准的局域网协议，将来想把安卓或 iOS 设备也接入同一个 Mac 底座，只需要薄薄套一层客户端就行。</p>
+
+  <section style="margin:24px 0 0 0;padding:16px 18px;background:#f8fafc;border:1px dashed #94a3b8;border-radius:10px;">
+    <p style="margin:0;font-size:14px;line-height:1.8;color:#475569;">
+      <strong style="color:#0f172a;">💬 欢迎聊聊你的桌面方案：</strong>如果你也是 Mac + 华为 / 安卓双持用户，平时在电脑和手机之间传文字、传原图或者语音输入，最顺手（或最让你头疼）的环节是什么？欢迎在评论区一起交流！
+    </p>
+  </section>
+
+</section>
+</body>
+</html>
