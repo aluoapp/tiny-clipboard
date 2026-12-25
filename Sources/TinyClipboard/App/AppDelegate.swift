@@ -10,6 +10,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private var openMenuItem: NSMenuItem?
+    private var areaScreenshotMenuItem: NSMenuItem?
+    private var scrollScreenshotMenuItem: NSMenuItem?
     private var uniformArrangeFloatsMenuItem: NSMenuItem?
     private var toggleOrbFloatsMenuItem: NSMenuItem?
     private var closeFloatsMenuItem: NSMenuItem?
@@ -31,6 +33,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var store: ClipboardStore!
     private var panelController: PanelController!
     private var floatingCardManager: FloatingCardManager!
+    private var screenshotCoordinator: ScreenshotCoordinator!
     private var lanSyncServer: LanSyncServer!
     private var remoteIngestCoordinator: RemoteIngestCoordinator!
     private let settingsWindowController = SettingsWindowController()
@@ -77,8 +80,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         DistributedNotificationCenter.default().removeObserver(self)
         lanSyncServer?.stop()
         floatingCardManager?.closeAll()
+        screenshotCoordinator?.cancelActiveCaptures()
         monitor?.stop()
-        hotkeyManager?.unregister()
+        hotkeyManager?.unregisterAll()
     }
 
     // MARK: - Initialization
@@ -133,6 +137,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.refreshLocalizedMenuTitles()
             }
 
+            self.screenshotCoordinator = ScreenshotCoordinator(
+                settings: settings,
+                database: database,
+                imageStore: imageStore,
+                store: store,
+                monitor: monitor,
+                floatingCardManager: floatingCardManager
+            )
+
             settings.launchAtLogin = launchAtLoginService.isEnabled
 
             monitor.onItemCaptured = { [weak self] capturedItem in
@@ -184,6 +197,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.floatingCardManager.float(item: item, avoidFrame: self.panelController.currentFrame)
         }
+        store.onStartAreaScreenshot = { [weak self] in
+            self?.screenshotCoordinator.startAreaScreenshot()
+        }
+        store.onStartScrollScreenshot = { [weak self] in
+            self?.screenshotCoordinator.startScrollScreenshot()
+        }
+        store.onAnnotateImage = { [weak self] item in
+            self?.screenshotCoordinator.editClipboardImage(item)
+        }
+        screenshotCoordinator.onHideMainPanel = { [weak controller] in
+            controller?.hide(restorePreviousApp: false)
+        }
         store.onSendItemToPhone = { [weak self] item in
             self?.remoteIngestCoordinator.pushClipboardItemToPhone(item, autoCopy: true, showHUD: true)
         }
@@ -227,6 +252,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         openItem.target = self
         menu.addItem(openItem)
         self.openMenuItem = openItem
+
+        let shotItem = NSMenuItem(title: "", action: #selector(startAreaScreenshotAction), keyEquivalent: "")
+        shotItem.target = self
+        menu.addItem(shotItem)
+        self.areaScreenshotMenuItem = shotItem
+
+        let scrollShotItem = NSMenuItem(title: "", action: #selector(startScrollScreenshotAction), keyEquivalent: "")
+        scrollShotItem.target = self
+        menu.addItem(scrollShotItem)
+        self.scrollScreenshotMenuItem = scrollShotItem
+
+        menu.addItem(.separator())
 
         let uniformArrangeItem = NSMenuItem(title: "", action: #selector(uniformArrangeFloatsAction), keyEquivalent: "")
         uniformArrangeItem.target = self
@@ -295,6 +332,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refreshLocalizedMenuTitles() {
         let lang = settings.resolvedLanguage
         openMenuItem?.title = L10n.format("menu.open", language: lang, settings.hotkey.displayString)
+        areaScreenshotMenuItem?.title = L10n.format("menu.screenshot_with_key", language: lang, settings.screenshotHotkey.displayString)
+        scrollScreenshotMenuItem?.title = L10n.format("menu.scroll_screenshot_with_key", language: lang, settings.scrollScreenshotHotkey.displayString)
         let floatCount = floatingCardManager?.openCount ?? 0
         let collapsed = floatingCardManager?.isCollapsedToOrb ?? false
         uniformArrangeFloatsMenuItem?.title = L10n.string("menu.uniform_arrange_floats", language: lang)
@@ -333,6 +372,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.panelController.toggle()
         }
         _ = hotkeyManager.register(settings.hotkey)
+        _ = hotkeyManager.registerAction(.areaScreenshot, config: settings.screenshotHotkey) { [weak self] in
+            self?.screenshotCoordinator.startAreaScreenshot()
+        }
+        _ = hotkeyManager.registerAction(.scrollScreenshot, config: settings.scrollScreenshotHotkey) { [weak self] in
+            self?.screenshotCoordinator.startScrollScreenshot()
+        }
     }
 
     private func observeSettings() {
@@ -349,6 +394,20 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             .store(in: &cancellables)
 
         settings.$hotkey
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshLocalizedMenuTitles()
+            }
+            .store(in: &cancellables)
+
+        settings.$screenshotHotkey
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshLocalizedMenuTitles()
+            }
+            .store(in: &cancellables)
+
+        settings.$scrollScreenshotHotkey
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.refreshLocalizedMenuTitles()
@@ -416,6 +475,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func togglePanelAction() {
         panelController.toggle()
+    }
+
+    @objc private func startAreaScreenshotAction() {
+        screenshotCoordinator.startAreaScreenshot()
+    }
+
+    @objc private func startScrollScreenshotAction() {
+        screenshotCoordinator.startScrollScreenshot()
     }
 
     @objc private func uniformArrangeFloatsAction() {
@@ -508,9 +575,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             onHotkeyRecordingChanged: { [weak self] isRecording in
                 guard let self else { return }
                 if isRecording {
-                    self.hotkeyManager.unregister()
+                    self.hotkeyManager.unregisterAll()
                 } else {
-                    _ = self.hotkeyManager.register(self.settings.hotkey)
+                    self.setupHotkey()
+                }
+            },
+            onScreenshotHotkeyChanged: { [weak self] newConfig in
+                guard let self else { return false }
+                return self.hotkeyManager.registerAction(.areaScreenshot, config: newConfig) { [weak self] in
+                    self?.screenshotCoordinator.startAreaScreenshot()
+                }
+            },
+            onScrollScreenshotHotkeyChanged: { [weak self] newConfig in
+                guard let self else { return false }
+                return self.hotkeyManager.registerAction(.scrollScreenshot, config: newConfig) { [weak self] in
+                    self?.screenshotCoordinator.startScrollScreenshot()
                 }
             },
             onLaunchAtLoginChanged: { [weak self] enabled in

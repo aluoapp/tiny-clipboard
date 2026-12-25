@@ -5,8 +5,14 @@ import TinyClipboardCore
 @MainActor
 final class SettingsViewModel: ObservableObject {
     @Published var isRecordingHotkey = false
+    @Published var activeRecordingSlot: HotkeyActionID?
     @Published var hotkeyError: String?
     @Published var hotkeyAppliedBanner: String?
+    @Published var screenshotHotkeyError: String?
+    @Published var screenshotHotkeyBanner: String?
+    @Published var scrollHotkeyError: String?
+    @Published var scrollHotkeyBanner: String?
+    @Published var hasScreenRecordingPermission: Bool = ScreenCaptureService.shared.hasScreenRecordingPermission
     @Published var newBundleID = ""
     @Published var showClearAllConfirm = false
     @Published var copiedPairURIBanner = false
@@ -25,13 +31,15 @@ final class SettingsViewModel: ObservableObject {
     }
 
     func startRecording(
+        slot: HotkeyActionID = .togglePanel,
         onRecordingChanged: @escaping (Bool) -> Void,
         onRecorded: @escaping (HotkeyConfig) -> Void
     ) {
         stopRecording()
         self.onRecordingChanged = onRecordingChanged
         onRecordingChanged(true)
-        isRecordingHotkey = true
+        activeRecordingSlot = slot
+        isRecordingHotkey = (slot == .togglePanel)
         recorderMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             if event.keyCode == 53 {
@@ -54,8 +62,9 @@ final class SettingsViewModel: ObservableObject {
             NSEvent.removeMonitor(recorderMonitor)
             self.recorderMonitor = nil
         }
-        let wasRecording = isRecordingHotkey
+        let wasRecording = isRecordingHotkey || activeRecordingSlot != nil
         isRecordingHotkey = false
+        activeRecordingSlot = nil
         if wasRecording && restorePrevious {
             onRecordingChanged?(false)
         }
@@ -75,6 +84,8 @@ struct SettingsView: View {
     @ObservedObject var viewModel: SettingsViewModel
     let onHotkeyChanged: (HotkeyConfig) -> Bool
     let onHotkeyRecordingChanged: (Bool) -> Void
+    let onScreenshotHotkeyChanged: (HotkeyConfig) -> Bool
+    let onScrollScreenshotHotkeyChanged: (HotkeyConfig) -> Bool
     let onLaunchAtLoginChanged: (Bool) -> Void
     let onUniformAllFloats: () -> Void
     let onArrangeAllFloats: () -> Void
@@ -89,6 +100,9 @@ struct SettingsView: View {
             TabView {
                 generalTab
                     .tabItem { Label(t("settings.tab.general"), systemImage: "gearshape") }
+
+                screenshotTab
+                    .tabItem { Label(t("settings.tab.screenshot"), systemImage: "camera.viewfinder") }
 
                 floatingTab
                     .tabItem { Label(t("settings.tab.floating"), systemImage: "pip.enter") }
@@ -309,6 +323,301 @@ struct SettingsView: View {
             onHotkeyRecordingChanged(false)
             viewModel.hotkeyAppliedBanner = nil
             viewModel.hotkeyError = L10n.format("settings.hotkey.conflict", language: lang, newConfig.displayString)
+        }
+    }
+
+    // MARK: - Screenshot
+
+    private var screenshotTab: some View {
+        Form {
+            Section(t("settings.screenshot.section.hotkeys")) {
+                screenshotHotkeyRow(
+                    title: t("settings.screenshot.area_hotkey"),
+                    slot: .areaScreenshot,
+                    current: settings.screenshotHotkey,
+                    presets: HotkeyConfig.screenshotPresets,
+                    defaultConfig: .defaultScreenshot,
+                    error: viewModel.screenshotHotkeyError,
+                    banner: viewModel.screenshotHotkeyBanner
+                ) { cfg in
+                    applyActionHotkey(cfg, slot: .areaScreenshot)
+                }
+
+                screenshotHotkeyRow(
+                    title: t("settings.screenshot.scroll_hotkey"),
+                    slot: .scrollScreenshot,
+                    current: settings.scrollScreenshotHotkey,
+                    presets: HotkeyConfig.scrollScreenshotPresets,
+                    defaultConfig: .defaultScrollScreenshot,
+                    error: viewModel.scrollHotkeyError,
+                    banner: viewModel.scrollHotkeyBanner
+                ) { cfg in
+                    applyActionHotkey(cfg, slot: .scrollScreenshot)
+                }
+            }
+
+            Section(t("settings.screenshot.section.behavior")) {
+                Toggle(t("settings.screenshot.show_magnifier"), isOn: $settings.screenshotShowMagnifier)
+                Toggle(t("settings.screenshot.play_sound"), isOn: $settings.screenshotPlaySound)
+                Toggle(t("settings.screenshot.auto_copy_on_save"), isOn: $settings.screenshotAutoCopyToClipboard)
+            }
+
+            Section(t("settings.screenshot.section.autosave")) {
+                Toggle(t("settings.screenshot.autosave_enable"), isOn: $settings.screenshotAutoSaveEnabled)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if settings.screenshotSaveDirectories.isEmpty {
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            Text(AppSettings.defaultScreenshotSaveDirectoryDisplayPath)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(AppSettings.defaultScreenshotSaveDirectoryURL.path)
+                            Text(t("settings.screenshot.autosave_default_badge"))
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            Spacer()
+                            Button {
+                                revealScreenshotDirectory(AppSettings.defaultScreenshotSaveDirectoryURL)
+                            } label: {
+                                Image(systemName: "arrow.up.forward.square")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help(t("settings.screenshot.autosave_reveal"))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                        )
+                    } else {
+                        ForEach(settings.screenshotSaveDirectories) { entry in
+                            HStack(spacing: 8) {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(Color.accentColor)
+                                Text(entry.displayPath)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(entry.path)
+                                Spacer()
+                                Button {
+                                    revealScreenshotDirectory(URL(fileURLWithPath: entry.path, isDirectory: true))
+                                } label: {
+                                    Image(systemName: "arrow.up.forward.square")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(t("settings.screenshot.autosave_reveal"))
+
+                                Button {
+                                    settings.removeScreenshotSaveDirectory(id: entry.id)
+                                } label: {
+                                    Image(systemName: "minus.circle.fill")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help(t("settings.screenshot.autosave_remove"))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(Color.primary.opacity(0.04))
+                            )
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            pickScreenshotSaveDirectories()
+                        } label: {
+                            Label(t("settings.screenshot.autosave_add"), systemImage: "folder.badge.plus")
+                        }
+                        .controlSize(.small)
+
+                        if !settings.screenshotSaveDirectories.isEmpty {
+                            Button(t("settings.screenshot.autosave_reset")) {
+                                settings.resetScreenshotSaveDirectories()
+                            }
+                            .controlSize(.small)
+                        }
+                        Spacer()
+                    }
+
+                    Text(t("settings.screenshot.autosave_hint"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .opacity(settings.screenshotAutoSaveEnabled ? 1.0 : 0.62)
+            }
+
+            Section(t("settings.screenshot.section.permission")) {
+                HStack {
+                    Label(
+                        viewModel.hasScreenRecordingPermission
+                            ? t("settings.screenshot.perm_granted")
+                            : t("settings.screenshot.perm_needed"),
+                        systemImage: viewModel.hasScreenRecordingPermission
+                            ? "checkmark.circle.fill"
+                            : "exclamationmark.triangle.fill"
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(viewModel.hasScreenRecordingPermission ? .green : .orange)
+
+                    Spacer()
+
+                    if !viewModel.hasScreenRecordingPermission {
+                        Button(t("settings.ax.grant")) {
+                            _ = ScreenCaptureService.shared.requestScreenRecordingPermission()
+                            ScreenCaptureService.shared.openScreenRecordingSettings()
+                        }
+                        .controlSize(.small)
+                    }
+
+                    Button(t("settings.ax.refresh")) {
+                        viewModel.hasScreenRecordingPermission = ScreenCaptureService.shared.hasScreenRecordingPermission
+                    }
+                    .controlSize(.small)
+                }
+
+                Text(t("settings.screenshot.scroll_tip"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            viewModel.hasScreenRecordingPermission = ScreenCaptureService.shared.hasScreenRecordingPermission
+        }
+    }
+
+    @ViewBuilder
+    private func screenshotHotkeyRow(
+        title: String,
+        slot: HotkeyActionID,
+        current: HotkeyConfig,
+        presets: [(label: String, config: HotkeyConfig)],
+        defaultConfig: HotkeyConfig,
+        error: String?,
+        banner: String?,
+        onApply: @escaping (HotkeyConfig) -> Void
+    ) -> some View {
+        let isRecordingThis = (viewModel.activeRecordingSlot == slot)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+
+                Button {
+                    if isRecordingThis {
+                        viewModel.stopRecording()
+                    } else {
+                        viewModel.startRecording(slot: slot, onRecordingChanged: onHotkeyRecordingChanged) { newConfig in
+                            onApply(newConfig)
+                        }
+                    }
+                } label: {
+                    Text(isRecordingThis ? t("settings.hotkey.recording") : current.displayString)
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(isRecordingThis ? Color.accentColor : .primary)
+                        .frame(minWidth: 100)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isRecordingThis ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.08))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(isRecordingThis ? Color.accentColor : Color.primary.opacity(0.15), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button(t("settings.hotkey.reset")) {
+                    viewModel.stopRecording(restorePrevious: false)
+                    onApply(defaultConfig)
+                }
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 6) {
+                Text(t("settings.hotkey.presets"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                ForEach(presets, id: \.label) { preset in
+                    let isCurrent = current == preset.config
+                    Button(preset.label) {
+                        viewModel.stopRecording(restorePrevious: false)
+                        onApply(preset.config)
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .tint(isCurrent ? .accentColor : .secondary)
+                }
+            }
+
+            if let error {
+                Text(error)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+            } else if let banner {
+                Label(banner, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.green)
+            }
+        }
+    }
+
+    private func applyActionHotkey(_ newConfig: HotkeyConfig, slot: HotkeyActionID) {
+        let isArea = (slot == .areaScreenshot)
+        if newConfig.isReservedSystemShortcut {
+            let msg = L10n.format("settings.hotkey.reserved", language: lang, newConfig.displayString)
+            if isArea {
+                viewModel.screenshotHotkeyBanner = nil
+                viewModel.screenshotHotkeyError = msg
+            } else {
+                viewModel.scrollHotkeyBanner = nil
+                viewModel.scrollHotkeyError = msg
+            }
+            return
+        }
+
+        let ok = isArea ? onScreenshotHotkeyChanged(newConfig) : onScrollScreenshotHotkeyChanged(newConfig)
+        if ok {
+            let msg = L10n.format("settings.hotkey.applied", language: lang, newConfig.displayString)
+            if isArea {
+                settings.screenshotHotkey = newConfig
+                viewModel.screenshotHotkeyError = nil
+                viewModel.screenshotHotkeyBanner = msg
+            } else {
+                settings.scrollScreenshotHotkey = newConfig
+                viewModel.scrollHotkeyError = nil
+                viewModel.scrollHotkeyBanner = msg
+            }
+        } else {
+            let msg = L10n.format("settings.hotkey.conflict", language: lang, newConfig.displayString)
+            if isArea {
+                viewModel.screenshotHotkeyBanner = nil
+                viewModel.screenshotHotkeyError = msg
+            } else {
+                viewModel.scrollHotkeyBanner = nil
+                viewModel.scrollHotkeyError = msg
+            }
         }
     }
 
@@ -906,5 +1215,25 @@ struct SettingsView: View {
            let bundleID = bundle.bundleIdentifier {
             settings.addIgnoredBundleID(bundleID)
         }
+    }
+
+    private func pickScreenshotSaveDirectories() {
+        let panel = NSOpenPanel()
+        panel.title = t("settings.screenshot.autosave_panel_title")
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = AppSettings.defaultScreenshotSaveDirectoryURL
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                settings.addScreenshotSaveDirectory(url: url)
+            }
+        }
+    }
+
+    private func revealScreenshotDirectory(_ url: URL) {
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
     }
 }

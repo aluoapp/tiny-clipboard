@@ -765,5 +765,284 @@ runTest("LAN Sync 文件名防路径穿越清洗与重名自动编号") {
     try check(third.lastPathComponent == "report (3).pdf", "Third collision should become report (3).pdf")
 }
 
+// Screenshot & Scrolling Stitcher tests
+private func makeLongSyntheticCanvas(width: Int, height: Int) -> CGImage {
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: cs, bitmapInfo: info)!
+    ctx.setFillColor(CGColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+    var y = 0
+    var rowIdx = 0
+    while y < height {
+        let blockH = 26
+        let r = CGFloat((rowIdx * 53 + 31) % 200) / 255.0
+        let g = CGFloat((rowIdx * 97 + 71) % 200) / 255.0
+        let b = CGFloat((rowIdx * 131 + 19) % 200) / 255.0
+        ctx.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 1))
+        let xOff = CGFloat((rowIdx * 37) % max(1, width / 2))
+        let barW = CGFloat(60 + (rowIdx * 29) % max(1, width / 3))
+        ctx.fill(CGRect(x: xOff, y: CGFloat(height - y - blockH), width: barW, height: CGFloat(blockH - 6)))
+
+        // Add subtle second marker for unique row signature
+        ctx.setFillColor(CGColor(red: 1.0 - r, green: g, blue: 1.0 - b, alpha: 1))
+        let x2 = CGFloat((rowIdx * 71 + 11) % max(1, width - 48))
+        ctx.fill(CGRect(x: x2, y: CGFloat(height - y - blockH + 4), width: 22, height: 12))
+
+        y += blockH
+        rowIdx += 1
+    }
+    return ctx.makeImage()!
+}
+
+private func makeViewport(from canvas: CGImage, scrollY: Int, height: Int, stickyHeader: Int = 0, stickyFooter: Int = 0) -> CGImage {
+    let w = canvas.width
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    let ctx = CGContext(data: nil, width: w, height: height, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: info)!
+
+    if let crop = canvas.cropping(to: CGRect(x: 0, y: scrollY, width: w, height: height)) {
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: w, height: height))
+    }
+    if stickyHeader > 0 {
+        ctx.setFillColor(CGColor(red: 0.14, green: 0.18, blue: 0.28, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: height - stickyHeader, width: w, height: stickyHeader))
+    }
+    if stickyFooter > 0 {
+        ctx.setFillColor(CGColor(red: 0.22, green: 0.16, blue: 0.24, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: stickyFooter))
+    }
+    // Simulated scrollbar thumb on rightmost 10px moving downward with scrollY
+    let thumbY = max(0, height - stickyHeader - 60 - Int(Double(scrollY) * 0.2))
+    ctx.setFillColor(CGColor(gray: 0.45, alpha: 0.8))
+    ctx.fill(CGRect(x: w - 10, y: thumbY, width: 6, height: 48))
+
+    return ctx.makeImage()!
+}
+
+runTest("滚动长截图拼接：连续下滑、重复帧忽略、回滚忽略与滚动条抗干扰") {
+    let canvas = makeLongSyntheticCanvas(width: 320, height: 900)
+    let stitcher = ImageStitcher(maxOutputHeight: 5000)
+
+    let vpH = 300
+    let f0 = makeViewport(from: canvas, scrollY: 0, height: vpH)
+    let r0 = stitcher.append(frame: f0)
+    try check(r0 == .initialized(width: 320, height: 300), "Expected initialized(320, 300), got \(r0)")
+
+    // Duplicate frame should be ignored
+    let rDup = stitcher.append(frame: f0)
+    try check(rDup == .unchanged, "Expected unchanged on duplicate frame, got \(rDup)")
+
+    // Scroll down by 120px
+    let f1 = makeViewport(from: canvas, scrollY: 120, height: vpH)
+    let r1 = stitcher.append(frame: f1)
+    if case .appended(let dy, let totalH, _) = r1 {
+        try check(abs(dy - 120) <= 2, "Expected deltaY ~120, got \(dy)")
+        try check(abs(totalH - 420) <= 2, "Expected totalHeight ~420, got \(totalH)")
+    } else {
+        throw NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected appended for +120, got \(r1)"])
+    }
+
+    // Upward scroll back to 40px should be ignored (not corrupted!)
+    let fBack = makeViewport(from: canvas, scrollY: 40, height: vpH)
+    let rBack = stitcher.append(frame: fBack)
+    try check(rBack == .scrolledUp || rBack == .unchanged || rBack == .noMatch, "Upward scroll must not append, got \(rBack)")
+    try check(abs(stitcher.totalHeight - 420) <= 2, "Height should stay ~420 after upward scroll")
+
+    // Continue scrolling down to 260 (+140) and 400 (+140)
+    let f2 = makeViewport(from: canvas, scrollY: 260, height: vpH)
+    let r2 = stitcher.append(frame: f2)
+    if case .appended(let dy, let totalH, _) = r2 {
+        try check(abs(dy - 140) <= 2, "Expected deltaY ~140, got \(dy)")
+        try check(abs(totalH - 560) <= 2, "Expected totalHeight ~560, got \(totalH)")
+    } else {
+        throw NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected appended for +140, got \(r2)"])
+    }
+
+    let rendered = stitcher.renderStitchedImage()
+    try check(rendered != nil && abs(rendered!.height - 560) <= 2, "Rendered stitched height mismatch: \(String(describing: rendered?.height))")
+}
+
+runTest("滚动长截图拼接：自动识别吸顶 Header 与吸底 Footer 不重复") {
+    let canvas = makeLongSyntheticCanvas(width: 320, height: 800)
+    let stitcher = ImageStitcher(maxOutputHeight: 5000)
+    let vpH = 320
+    let header = 40
+    let footer = 32
+
+    _ = stitcher.append(frame: makeViewport(from: canvas, scrollY: 0, height: vpH, stickyHeader: header, stickyFooter: footer))
+    let r1 = stitcher.append(frame: makeViewport(from: canvas, scrollY: 110, height: vpH, stickyHeader: header, stickyFooter: footer))
+    if case .appended(let dy, let totalH, _) = r1 {
+        try check(abs(dy - 110) <= 2, "Expected deltaY ~110 with sticky bars, got \(dy)")
+        try check(abs(totalH - 430) <= 2, "Expected totalHeight ~430, got \(totalH)")
+    } else {
+        throw NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected appended with sticky bars, got \(r1)"])
+    }
+    try check(stitcher.stickyHeaderHeight >= 30 && stitcher.stickyHeaderHeight <= 44, "Sticky header height mismatch: \(stitcher.stickyHeaderHeight)")
+    try check(stitcher.stickyFooterHeight >= 24 && stitcher.stickyFooterHeight <= 36, "Sticky footer height mismatch: \(stitcher.stickyFooterHeight)")
+}
+
+runTest("标注图形命中测试、平移与截图快捷键默认值") {
+    let rectItem = AnnotationItem(tool: .rect, startPoint: CGPoint(x: 10, y: 10), endPoint: CGPoint(x: 110, y: 80), isFilled: false)
+    try check(rectItem.hitTest(point: CGPoint(x: 10, y: 40)), "Should hit left border of rect")
+    try check(!rectItem.hitTest(point: CGPoint(x: 60, y: 45)), "Should not hit interior of stroked rect")
+
+    let moved = rectItem.translated(by: CGPoint(x: 20, y: 15))
+    try check(moved.normalizedRect == CGRect(x: 30, y: 25, width: 100, height: 70), "Translated rect mismatch")
+
+    let arrow = AnnotationItem(tool: .arrow, startPoint: CGPoint(x: 0, y: 0), endPoint: CGPoint(x: 100, y: 0))
+    try check(arrow.hitTest(point: CGPoint(x: 50, y: 4)), "Should hit near arrow shaft")
+    try check(!arrow.hitTest(point: CGPoint(x: 50, y: 30)), "Should not hit far from arrow")
+
+    let step = AnnotationItem(tool: .step, startPoint: CGPoint(x: 50, y: 50), endPoint: CGPoint(x: 50, y: 50), stepNumber: 1)
+    try check(step.hitTest(point: CGPoint(x: 56, y: 56)), "Should hit step badge")
+
+    try check(HotkeyConfig.defaultScreenshot.displayString == "⌥ A", "Default screenshot hotkey should be ⌥ A")
+    try check(HotkeyConfig.defaultScrollScreenshot.displayString == "⌥ S", "Default scroll screenshot hotkey should be ⌥ S")
+}
+
+runTest("截图自动保存多目录配置：持久化、去重、删除、重置与默认回退") {
+    let suiteName = "com.clipo.tests.autosave.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let dirA = try makeTempDir()
+    let dirB = try makeTempDir()
+    defer {
+        try? FileManager.default.removeItem(at: dirA)
+        try? FileManager.default.removeItem(at: dirB)
+    }
+
+    let settings = AppSettings(defaults: defaults)
+    try check(!settings.screenshotAutoSaveEnabled, "Auto-save should default to false")
+    try check(settings.screenshotSaveDirectories.isEmpty, "Custom directory list should start empty")
+    try check(
+        settings.resolvedScreenshotSaveDirectoryURLs().first?.url.path == AppSettings.defaultScreenshotSaveDirectoryURL.path,
+        "Empty list should fall back to default screenshot directory"
+    )
+
+    settings.screenshotAutoSaveEnabled = true
+    try check(settings.addScreenshotSaveDirectory(url: dirA), "Adding dirA should succeed")
+    try check(!settings.addScreenshotSaveDirectory(url: dirA), "Duplicate dirA should be rejected")
+    try check(settings.addScreenshotSaveDirectory(url: dirB), "Adding dirB should succeed")
+    try check(settings.screenshotSaveDirectories.count == 2, "Should contain 2 directories")
+
+    // Reload from same UserDefaults suite to verify persistence
+    let reloaded = AppSettings(defaults: defaults)
+    try check(reloaded.screenshotAutoSaveEnabled, "screenshotAutoSaveEnabled should persist")
+    try check(reloaded.screenshotSaveDirectories.count == 2, "Directory list should persist")
+    let resolvedPaths = reloaded.resolvedScreenshotSaveDirectoryURLs().map { $0.url.standardizedFileURL.path }
+    try check(resolvedPaths.contains(dirA.standardizedFileURL.path), "Resolved list should contain dirA")
+    try check(resolvedPaths.contains(dirB.standardizedFileURL.path), "Resolved list should contain dirB")
+
+    // Remove one and verify fallback after reset
+    let firstID = reloaded.screenshotSaveDirectories[0].id
+    reloaded.removeScreenshotSaveDirectory(id: firstID)
+    try check(reloaded.screenshotSaveDirectories.count == 1, "Should have 1 directory after removal")
+
+    reloaded.resetScreenshotSaveDirectories()
+    try check(reloaded.screenshotSaveDirectories.isEmpty, "Should be empty after reset")
+    try check(
+        reloaded.resolvedScreenshotSaveDirectoryURLs().count == 1,
+        "Should fall back to single default directory after reset"
+    )
+}
+
+runTest("滚动长截图 Retina 压测：1600×1200 连续拼接与直出缩略图延迟") {
+    let canvas = makeLongSyntheticCanvas(width: 1600, height: 4800)
+    let stitcher = ImageStitcher(maxOutputHeight: 24_000)
+    let vpH = 1200
+    var frames: [CGImage] = []
+    for step in 0...12 {
+        frames.append(makeViewport(from: canvas, scrollY: step * 260, height: vpH))
+    }
+
+    let t0 = CFAbsoluteTimeGetCurrent()
+    _ = stitcher.append(frame: frames[0])
+    var appendedCount = 0
+    for i in 1..<frames.count {
+        if case .appended(let dy, _, _) = stitcher.append(frame: frames[i]) {
+            try check(abs(dy - 260) <= 3, "Retina deltaY expected ~260, got \(dy)")
+            appendedCount += 1
+        }
+    }
+    let stitchMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+    let avgFrameMs = stitchMs / Double(frames.count)
+
+    let p0 = CFAbsoluteTimeGetCurrent()
+    let thumb = stitcher.renderPreviewThumbnail(maxWidth: 210, maxHeight: 720)
+    let previewMs = (CFAbsoluteTimeGetCurrent() - p0) * 1000.0
+
+    print(String(format: "    ⚡ Retina 1600×1200 stitch: %.2f ms/frame | Direct preview (4320px tall): %.2f ms", avgFrameMs, previewMs))
+    try check(appendedCount == 12, "Expected 12 Retina appended frames, got \(appendedCount)")
+    try check(abs(stitcher.totalHeight - (1200 + 12 * 260)) <= 24, "Expected total height ~4320, got \(stitcher.totalHeight)")
+    try check(thumb != nil && thumb!.width <= 210, "Preview thumbnail invalid")
+    try check(previewMs < 80.0, "Direct preview thumbnail should be ultra-fast (<80ms even on CI), got \(previewMs) ms")
+}
+
+runTest("滚动长截图：纯白留白落地页不误判吸顶吸底 + 极速大跨度跳滚自动恢复") {
+    // Build a tall white-background landing page with large 100px pure-white top/bottom margins & section gaps
+    let w = 600
+    let h = 3600
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: info)!
+    ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+
+    // Draw distinct sections separated by generous 110px white padding (like evernote-backup.aluo.app)
+    for sec in 0..<10 {
+        let topY = 100 + sec * 330
+        let cgY = h - topY - 180
+        // Section heading bar
+        ctx.setFillColor(CGColor(red: 0.1 + Double(sec) * 0.07, green: 0.25, blue: 0.45, alpha: 1))
+        ctx.fill(CGRect(x: 40 + (sec % 3) * 25, y: cgY + 145, width: 220 + (sec % 4) * 30, height: 22))
+        // Card body blocks
+        ctx.setFillColor(CGColor(red: 0.92, green: 0.94, blue: 0.96, alpha: 1))
+        ctx.fill(CGRect(x: 40, y: cgY + 20, width: 240, height: 105))
+        ctx.fill(CGRect(x: 310, y: cgY + 20, width: 240, height: 105))
+        // Unique accent bar inside card
+        ctx.setFillColor(CGColor(red: 0.12, green: 0.65 - Double(sec) * 0.04, blue: 0.35 + Double(sec) * 0.05, alpha: 1))
+        ctx.fill(CGRect(x: 55 + sec * 18, y: cgY + 60, width: 120, height: 18))
+    }
+    let page = ctx.makeImage()!
+
+    // 1. Verify white margins do NOT trigger false stickyHeader / stickyFooter
+    let stitcher = ImageStitcher(maxOutputHeight: 24_000)
+    let vpH = 520
+    _ = stitcher.append(frame: makeViewport(from: page, scrollY: 0, height: vpH))
+    let r1 = stitcher.append(frame: makeViewport(from: page, scrollY: 160, height: vpH))
+    if case .appended(let dy, _, _) = r1 {
+        try check(abs(dy - 160) <= 3, "Expected ~160px on white landing page, got \(dy)")
+    } else {
+        throw NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Expected appended on white landing page, got \(r1)"])
+    }
+    try check(stitcher.stickyHeaderHeight == 0, "White top margin must NOT be locked as sticky header, got \(stitcher.stickyHeaderHeight)")
+    try check(stitcher.stickyFooterHeight == 0, "White bottom margin must NOT be locked as sticky footer, got \(stitcher.stickyFooterHeight)")
+
+    // 2. Simulate user flicking past >1.5 viewports (zero overlap) and then continuing to scroll smoothly:
+    //    stitcher MUST recover instead of deadlocking forever on .noMatch!
+    let jumpFrameA = makeViewport(from: page, scrollY: 1600, height: vpH)
+    let jumpFrameB = makeViewport(from: page, scrollY: 1740, height: vpH)
+    var recovered = false
+    for _ in 0..<3 {
+        _ = stitcher.append(frame: jumpFrameA)
+    }
+    let recRes = stitcher.append(frame: jumpFrameB)
+    if case .appended(let dy, _, _) = recRes {
+        recovered = (dy > 0)
+    }
+    try check(recovered, "Stitcher should recover after a fast zero-overlap jump instead of deadlocking, got \(recRes)")
+
+    // Continue stitching smoothly after recovery
+    let afterRes = stitcher.append(frame: makeViewport(from: page, scrollY: 1900, height: vpH))
+    if case .appended(let dy, _, _) = afterRes {
+        try check(abs(dy - 160) <= 4, "Post-recovery stitch expected ~160px, got \(dy)")
+    } else {
+        throw NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Post-recovery stitch failed: \(afterRes)"])
+    }
+}
+
 print("Result: \(passed) passed, \(failed) failed.")
 exit(failed == 0 ? 0 : 1)

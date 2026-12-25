@@ -79,6 +79,9 @@ struct PreviewPaneView: View {
             if item.type == .image,
                let url = store.imageStore.url(forRelativePath: item.imagePath),
                FileManager.default.fileExists(atPath: url.path) {
+                headerIconButton(systemName: "pencil.and.outline", help: store.t("actions.annotate_image")) {
+                    store.annotateImage(item)
+                }
                 headerIconButton(systemName: "square.and.arrow.down", help: store.t("actions.save_image")) {
                     store.saveImageAs(item)
                 }

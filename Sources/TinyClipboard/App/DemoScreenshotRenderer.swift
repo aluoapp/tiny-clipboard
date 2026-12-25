@@ -172,6 +172,8 @@ enum DemoScreenshotRenderer {
                 viewModel: vm,
                 onHotkeyChanged: { _ in true },
                 onHotkeyRecordingChanged: { _ in },
+                onScreenshotHotkeyChanged: { _ in true },
+                onScrollScreenshotHotkeyChanged: { _ in true },
                 onLaunchAtLoginChanged: { _ in },
                 onUniformAllFloats: {},
                 onArrangeAllFloats: {}

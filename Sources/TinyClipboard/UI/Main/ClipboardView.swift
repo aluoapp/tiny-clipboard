@@ -41,10 +41,10 @@ public struct ClipboardView: View {
 
             VStack(spacing: 0) {
                 searchHeader
-                    .background(headerTint)
+                    .background(ZStack { headerTint; WindowDragHeaderView() })
                 Divider().opacity(hairlineOpacity)
                 filterBar
-                    .background(headerTint.opacity(0.6))
+                    .background(ZStack { headerTint.opacity(0.6); WindowDragHeaderView() })
                 Divider().opacity(hairlineOpacity)
 
                 HStack(spacing: 0) {
@@ -151,6 +151,32 @@ public struct ClipboardView: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Color.orange.opacity(0.15)))
+            }
+
+            HStack(spacing: 4) {
+                Button {
+                    store.onStartAreaScreenshot?()
+                } label: {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.05)))
+                }
+                .buttonStyle(.plain)
+                .help("\(store.t("menu.screenshot")) (\(store.settings.screenshotHotkey.displayString))")
+
+                Button {
+                    store.onStartScrollScreenshot?()
+                } label: {
+                    Image(systemName: "arrow.up.and.down.text.horizontal")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.05)))
+                }
+                .buttonStyle(.plain)
+                .help("\(store.t("menu.scroll_screenshot")) (\(store.settings.scrollScreenshotHotkey.displayString))")
             }
         }
         .padding(.horizontal, 14)

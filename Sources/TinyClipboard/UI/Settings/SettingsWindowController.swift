@@ -17,6 +17,8 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         lanSyncServer: LanSyncServer,
         onHotkeyChanged: @escaping (HotkeyConfig) -> Bool,
         onHotkeyRecordingChanged: @escaping (Bool) -> Void,
+        onScreenshotHotkeyChanged: @escaping (HotkeyConfig) -> Bool,
+        onScrollScreenshotHotkeyChanged: @escaping (HotkeyConfig) -> Bool,
         onLaunchAtLoginChanged: @escaping (Bool) -> Void,
         onUniformAllFloats: @escaping () -> Void,
         onArrangeAllFloats: @escaping () -> Void
@@ -38,6 +40,8 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             viewModel: vm,
             onHotkeyChanged: onHotkeyChanged,
             onHotkeyRecordingChanged: onHotkeyRecordingChanged,
+            onScreenshotHotkeyChanged: onScreenshotHotkeyChanged,
+            onScrollScreenshotHotkeyChanged: onScrollScreenshotHotkeyChanged,
             onLaunchAtLoginChanged: onLaunchAtLoginChanged,
             onUniformAllFloats: onUniformAllFloats,
             onArrangeAllFloats: onArrangeAllFloats

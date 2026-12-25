@@ -3,15 +3,26 @@ import Carbon
 import Foundation
 import TinyClipboardCore
 
+public enum HotkeyActionID: String, CaseIterable, Sendable {
+    case togglePanel
+    case areaScreenshot
+    case scrollScreenshot
+}
+
 @MainActor
 public final class HotkeyManager {
     private static let hotKeySignature: OSType = 0x5443_4C50 // "TCLP"
 
-    private var hotKeyRef: EventHotKeyRef?
+    private struct Registration {
+        let id: UInt32
+        let ref: EventHotKeyRef
+        let config: HotkeyConfig
+        let handler: () -> Void
+    }
+
+    private var registrations: [HotkeyActionID: Registration] = [:]
     private var eventHandlerRef: EventHandlerRef?
-    private var activeHotKeyID: UInt32 = 0
     private var nextHotKeyID: UInt32 = 1
-    private var registeredConfig: HotkeyConfig?
     private var suppressUntil: CFAbsoluteTime = 0
 
     public var onTrigger: (() -> Void)?
@@ -21,8 +32,8 @@ public final class HotkeyManager {
     }
 
     deinit {
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
+        for reg in registrations.values {
+            UnregisterEventHotKey(reg.ref)
         }
         if let eventHandlerRef {
             RemoveEventHandler(eventHandlerRef)
@@ -39,13 +50,30 @@ public final class HotkeyManager {
 
     @discardableResult
     public func register(_ config: HotkeyConfig) -> Bool {
+        registerAction(.togglePanel, config: config) { [weak self] in
+            self?.onTrigger?()
+        }
+    }
+
+    @discardableResult
+    public func registerAction(
+        _ action: HotkeyActionID,
+        config: HotkeyConfig,
+        handler: @escaping () -> Void
+    ) -> Bool {
         guard config.carbonModifiers != 0, !config.isReservedSystemShortcut else {
-            NSLog("[Clipo] Rejected reserved/invalid hotkey \(config.displayString)")
+            NSLog("[Clipo] Rejected reserved/invalid hotkey \(config.displayString) for \(action.rawValue)")
             return false
         }
 
-        let previous = registeredConfig
-        unregister()
+        // Prevent duplicate collision against another registered action
+        if registrations.contains(where: { $0.key != action && $0.value.config == config }) {
+            NSLog("[Clipo] Hotkey conflict \(config.displayString) for \(action.rawValue)")
+            return false
+        }
+
+        let previous = registrations[action]
+        unregisterAction(action)
 
         let assignedID = nextHotKeyID
         nextHotKeyID &+= 1
@@ -63,32 +91,45 @@ public final class HotkeyManager {
         )
 
         if status == noErr, let ref {
-            self.hotKeyRef = ref
-            self.activeHotKeyID = assignedID
-            self.registeredConfig = config
+            registrations[action] = Registration(
+                id: assignedID,
+                ref: ref,
+                config: config,
+                handler: handler
+            )
             return true
         } else {
-            NSLog("[Clipo] Failed to register hotkey \(config.displayString), OSStatus=\(status)")
+            NSLog("[Clipo] Failed to register hotkey \(config.displayString) for \(action.rawValue), OSStatus=\(status)")
             // Roll back to previous working hotkey so user is never left without a shortcut
-            if let previous, previous != config {
-                _ = register(previous)
+            if let previous, previous.config != config {
+                _ = registerAction(action, config: previous.config, handler: previous.handler)
             }
             return false
         }
     }
 
-    public func unregister() {
-        if let hotKeyRef {
-            UnregisterEventHotKey(hotKeyRef)
-            self.hotKeyRef = nil
+    public func unregisterAction(_ action: HotkeyActionID) {
+        if let existing = registrations.removeValue(forKey: action) {
+            UnregisterEventHotKey(existing.ref)
         }
-        activeHotKeyID = 0
+    }
+
+    public func unregister() {
+        unregisterAction(.togglePanel)
+    }
+
+    public func unregisterAll() {
+        for action in Array(registrations.keys) {
+            unregisterAction(action)
+        }
     }
 
     private func handleCarbonTrigger(id: UInt32) {
-        guard id != 0, id == activeHotKeyID else { return }
+        guard id != 0 else { return }
         guard CFAbsoluteTimeGetCurrent() >= suppressUntil else { return }
-        onTrigger?()
+        if let match = registrations.values.first(where: { $0.id == id }) {
+            match.handler()
+        }
     }
 
     private func installEventHandler() {

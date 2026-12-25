@@ -144,6 +144,15 @@ public final class AppSettings: ObservableObject {
         static let lanSyncSaveImagesToFolder = "tc.lanSync.saveImagesToFolder"
         static let lanSyncAllowPhoneBrowseHistory = "tc.lanSync.allowPhoneBrowseHistory"
         static let lanSyncAutoPushMacCopies = "tc.lanSync.autoPushMacCopies"
+        static let screenshotHotkeyKeyCode = "tc.screenshot.hotkeyKeyCode"
+        static let screenshotHotkeyModifiers = "tc.screenshot.hotkeyModifiers"
+        static let scrollScreenshotHotkeyKeyCode = "tc.screenshot.scrollHotkeyKeyCode"
+        static let scrollScreenshotHotkeyModifiers = "tc.screenshot.scrollHotkeyModifiers"
+        static let screenshotPlaySound = "tc.screenshot.playSound"
+        static let screenshotShowMagnifier = "tc.screenshot.showMagnifier"
+        static let screenshotAutoCopyToClipboard = "tc.screenshot.autoCopy"
+        static let screenshotAutoSaveEnabled = "tc.screenshot.autoSaveEnabled"
+        static let screenshotSaveDirectories = "tc.screenshot.saveDirectories"
     }
 
     private let defaults: UserDefaults
@@ -267,6 +276,48 @@ public final class AppSettings: ObservableObject {
 
     @Published public var lanSyncAutoPushMacCopies: Bool {
         didSet { defaults.set(lanSyncAutoPushMacCopies, forKey: Keys.lanSyncAutoPushMacCopies) }
+    }
+
+    @Published public var screenshotHotkey: HotkeyConfig {
+        didSet {
+            defaults.set(Int(screenshotHotkey.keyCode), forKey: Keys.screenshotHotkeyKeyCode)
+            defaults.set(Int(screenshotHotkey.carbonModifiers), forKey: Keys.screenshotHotkeyModifiers)
+        }
+    }
+
+    @Published public var scrollScreenshotHotkey: HotkeyConfig {
+        didSet {
+            defaults.set(Int(scrollScreenshotHotkey.keyCode), forKey: Keys.scrollScreenshotHotkeyKeyCode)
+            defaults.set(Int(scrollScreenshotHotkey.carbonModifiers), forKey: Keys.scrollScreenshotHotkeyModifiers)
+        }
+    }
+
+    @Published public var screenshotPlaySound: Bool {
+        didSet { defaults.set(screenshotPlaySound, forKey: Keys.screenshotPlaySound) }
+    }
+
+    @Published public var screenshotShowMagnifier: Bool {
+        didSet { defaults.set(screenshotShowMagnifier, forKey: Keys.screenshotShowMagnifier) }
+    }
+
+    @Published public var screenshotAutoCopyToClipboard: Bool {
+        didSet { defaults.set(screenshotAutoCopyToClipboard, forKey: Keys.screenshotAutoCopyToClipboard) }
+    }
+
+    @Published public var screenshotAutoSaveEnabled: Bool {
+        didSet { defaults.set(screenshotAutoSaveEnabled, forKey: Keys.screenshotAutoSaveEnabled) }
+    }
+
+    /// Custom target folders where completed screenshots are automatically saved.
+    /// When empty, `defaultScreenshotSaveDirectoryURL` is used.
+    @Published public var screenshotSaveDirectories: [ScreenshotSaveDirectory] {
+        didSet {
+            if let data = try? JSONEncoder().encode(screenshotSaveDirectories) {
+                defaults.set(data, forKey: Keys.screenshotSaveDirectories)
+            } else {
+                defaults.removeObject(forKey: Keys.screenshotSaveDirectories)
+            }
+        }
     }
 
     public var resolvedLanguage: ResolvedLanguage {
@@ -427,6 +478,53 @@ public final class AppSettings: ObservableObject {
         }
 
         self.lanSyncAutoPushMacCopies = defaults.bool(forKey: Keys.lanSyncAutoPushMacCopies)
+
+        if defaults.object(forKey: Keys.screenshotHotkeyKeyCode) != nil,
+           defaults.object(forKey: Keys.screenshotHotkeyModifiers) != nil {
+            let code = UInt32(max(0, defaults.integer(forKey: Keys.screenshotHotkeyKeyCode)))
+            let mods = UInt32(max(0, defaults.integer(forKey: Keys.screenshotHotkeyModifiers)))
+            let candidate = HotkeyConfig(keyCode: code, carbonModifiers: mods)
+            self.screenshotHotkey = (mods == 0 || candidate.isReservedSystemShortcut) ? .defaultScreenshot : candidate
+        } else {
+            self.screenshotHotkey = .defaultScreenshot
+        }
+
+        if defaults.object(forKey: Keys.scrollScreenshotHotkeyKeyCode) != nil,
+           defaults.object(forKey: Keys.scrollScreenshotHotkeyModifiers) != nil {
+            let code = UInt32(max(0, defaults.integer(forKey: Keys.scrollScreenshotHotkeyKeyCode)))
+            let mods = UInt32(max(0, defaults.integer(forKey: Keys.scrollScreenshotHotkeyModifiers)))
+            let candidate = HotkeyConfig(keyCode: code, carbonModifiers: mods)
+            self.scrollScreenshotHotkey = (mods == 0 || candidate.isReservedSystemShortcut) ? .defaultScrollScreenshot : candidate
+        } else {
+            self.scrollScreenshotHotkey = .defaultScrollScreenshot
+        }
+
+        if defaults.object(forKey: Keys.screenshotPlaySound) != nil {
+            self.screenshotPlaySound = defaults.bool(forKey: Keys.screenshotPlaySound)
+        } else {
+            self.screenshotPlaySound = true
+        }
+
+        if defaults.object(forKey: Keys.screenshotShowMagnifier) != nil {
+            self.screenshotShowMagnifier = defaults.bool(forKey: Keys.screenshotShowMagnifier)
+        } else {
+            self.screenshotShowMagnifier = true
+        }
+
+        if defaults.object(forKey: Keys.screenshotAutoCopyToClipboard) != nil {
+            self.screenshotAutoCopyToClipboard = defaults.bool(forKey: Keys.screenshotAutoCopyToClipboard)
+        } else {
+            self.screenshotAutoCopyToClipboard = true
+        }
+
+        self.screenshotAutoSaveEnabled = defaults.bool(forKey: Keys.screenshotAutoSaveEnabled)
+
+        if let data = defaults.data(forKey: Keys.screenshotSaveDirectories),
+           let decoded = try? JSONDecoder().decode([ScreenshotSaveDirectory].self, from: data) {
+            self.screenshotSaveDirectories = decoded
+        } else {
+            self.screenshotSaveDirectories = []
+        }
     }
 
     public static var defaultLanSyncSaveDirectoryURL: URL {
@@ -522,5 +620,101 @@ public final class AppSettings: ObservableObject {
 
     public func resetHotkey() {
         hotkey = .default
+    }
+
+    public func resetScreenshotHotkey() {
+        screenshotHotkey = .defaultScreenshot
+    }
+
+    public func resetScrollScreenshotHotkey() {
+        scrollScreenshotHotkey = .defaultScrollScreenshot
+    }
+
+    // MARK: - Screenshot Auto-Save Directories
+
+    public static var defaultScreenshotSaveDirectoryURL: URL {
+        if BuildChannel.isAppStore {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.temporaryDirectory
+            return appSupport
+                .appendingPathComponent("Clipo", isDirectory: true)
+                .appendingPathComponent("Screenshots", isDirectory: true)
+        }
+        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures", isDirectory: true)
+        return pictures.appendingPathComponent("Clipo", isDirectory: true)
+    }
+
+    public static var defaultScreenshotSaveDirectoryDisplayPath: String {
+        let path = defaultScreenshotSaveDirectoryURL.path
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    /// Resolves all configured screenshot auto-save directories (or falls back to the default directory if none are set).
+    /// When `isSecurityScoped` is true, the caller must balance `startAccessingSecurityScopedResource()` with `stopAccessingSecurityScopedResource()`.
+    public func resolvedScreenshotSaveDirectoryURLs() -> [(url: URL, isSecurityScoped: Bool)] {
+        if screenshotSaveDirectories.isEmpty {
+            return [(Self.defaultScreenshotSaveDirectoryURL, false)]
+        }
+
+        var result: [(url: URL, isSecurityScoped: Bool)] = []
+        for entry in screenshotSaveDirectories {
+            if let bookmark = entry.bookmarkData {
+                var isStale = false
+                #if APP_STORE
+                let options: URL.BookmarkResolutionOptions = [.withSecurityScope]
+                #else
+                let options: URL.BookmarkResolutionOptions = []
+                #endif
+                if let resolved = try? URL(
+                    resolvingBookmarkData: bookmark,
+                    options: options,
+                    relativeTo: nil,
+                    bookmarkDataIsStale: &isStale
+                ) {
+                    result.append((resolved, BuildChannel.isAppStore))
+                    continue
+                }
+            }
+            let trimmed = entry.path.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                result.append((URL(fileURLWithPath: trimmed, isDirectory: true), false))
+            }
+        }
+        return result.isEmpty ? [(Self.defaultScreenshotSaveDirectoryURL, false)] : result
+    }
+
+    @discardableResult
+    public func addScreenshotSaveDirectory(url: URL) -> Bool {
+        let normalizedPath = url.standardizedFileURL.path
+        guard !normalizedPath.isEmpty else { return false }
+        if screenshotSaveDirectories.contains(where: {
+            URL(fileURLWithPath: $0.path).standardizedFileURL.path.caseInsensitiveCompare(normalizedPath) == .orderedSame
+        }) {
+            return false
+        }
+        #if APP_STORE
+        let bookmark = try? url.bookmarkData(
+            options: [.withSecurityScope],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        #else
+        let bookmark: Data? = nil
+        #endif
+        screenshotSaveDirectories.append(ScreenshotSaveDirectory(path: normalizedPath, bookmarkData: bookmark))
+        return true
+    }
+
+    public func removeScreenshotSaveDirectory(id: UUID) {
+        screenshotSaveDirectories.removeAll { $0.id == id }
+    }
+
+    public func resetScreenshotSaveDirectories() {
+        screenshotSaveDirectories = []
     }
 }

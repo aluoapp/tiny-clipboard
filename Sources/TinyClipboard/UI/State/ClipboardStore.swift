@@ -85,6 +85,9 @@ public final class ClipboardStore: ObservableObject {
     public var onOpenSettings: (() -> Void)?
     public var onFloatItem: ((ClipboardItem) -> Void)?
     public var onSendItemToPhone: ((ClipboardItem) -> Void)?
+    public var onStartAreaScreenshot: (() -> Void)?
+    public var onStartScrollScreenshot: (() -> Void)?
+    public var onAnnotateImage: ((ClipboardItem) -> Void)?
     public var onSelfPasteboardWrite: ((Int) -> Void)?
     public var onWillDispatchAutoPaste: (() -> Void)?
     public var getPreviousApp: (() -> NSRunningApplication?)?
@@ -535,6 +538,11 @@ public final class ClipboardStore: ObservableObject {
         }
     }
 
+    public func annotateImage(_ item: ClipboardItem) {
+        guard item.type == .image else { return }
+        onAnnotateImage?(item)
+    }
+
     public func saveImageAs(_ item: ClipboardItem? = nil) {
         guard let target = item ?? selectedItem,
               target.type == .image,
@@ -830,6 +838,13 @@ public final class ClipboardStore: ObservableObject {
                 shortcut: "⌘O"
             ) { [weak self] in
                 self?.openSelectedExternal(item)
+            })
+            actions.append(QuickActionItem(
+                id: "annotate",
+                title: t("actions.annotate_image"),
+                symbolName: "pencil.and.outline"
+            ) { [weak self] in
+                self?.annotateImage(item)
             })
             actions.append(QuickActionItem(
                 id: "save",

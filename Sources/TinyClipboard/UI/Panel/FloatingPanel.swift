@@ -9,7 +9,9 @@ public final class FloatingPanel: NSPanel {
             defer: false
         )
 
-        isMovableByWindowBackground = true
+        // Keep false on borderless NSHostingView panels to avoid macOS 15+ AppKit _resetDragMargins
+        // re-entrant SwiftUI display cycle crash; header drag is handled via WindowDragHeaderView.
+        isMovableByWindowBackground = false
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = false
         level = .floating
@@ -18,6 +20,7 @@ public final class FloatingPanel: NSPanel {
         backgroundColor = .clear
         hasShadow = true
         hidesOnDeactivate = false
+        isReleasedWhenClosed = false
         animationBehavior = .utilityWindow
     }
 
